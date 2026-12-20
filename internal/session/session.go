@@ -58,6 +58,7 @@ type Options struct {
 	Keepalive      time.Duration
 	TypingInterval time.Duration
 	TypingTimeout  time.Duration
+	TextEncoding   string
 	Now            func() time.Time
 }
 
@@ -116,6 +117,9 @@ func New(opt Options) *Session {
 	if opt.DownloadsDir == "" {
 		opt.DownloadsDir = os.TempDir()
 	}
+	if opt.TextEncoding != proto.EncodingASCII {
+		opt.TextEncoding = proto.EncodingUTF8
+	}
 	return &Session{
 		opts:   opt,
 		link:   opt.Link,
@@ -172,12 +176,33 @@ func (s *Session) Snapshot() tnc.Telemetry {
 	return s.link.Snapshot()
 }
 
-// SendText queues a UTF-8 chat message. IRS stations request BREAK.
+// SetTextEncoding selects utf8 or ascii for later outgoing TEXT frames.
+func (s *Session) SetTextEncoding(enc string) {
+	if enc != proto.EncodingASCII {
+		enc = proto.EncodingUTF8
+	}
+	s.mu.Lock()
+	s.opts.TextEncoding = enc
+	s.mu.Unlock()
+}
+
+// TextEncoding returns the current TX encoding.
+func (s *Session) TextEncoding() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.opts.TextEncoding == proto.EncodingASCII {
+		return proto.EncodingASCII
+	}
+	return proto.EncodingUTF8
+}
+
+// SendText queues a chat message. IRS stations request BREAK.
+// TX encoding is utf8 (full Unicode) or ascii (7-bit printable).
 // Oversized bodies are split on rune boundaries so emoji and other
 // multi-byte characters are never cut in half.
 func (s *Session) SendText(text string) error {
 	text = strings.TrimRight(text, "\r\n")
-	text = proto.SanitizeUTF8(text)
+	text = proto.EncodeTX(text, s.TextEncoding())
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("session: empty message")
 	}

@@ -217,6 +217,74 @@ func TestUnicodeChatAndFilenameRoundTrip(t *testing.T) {
 	}
 }
 
+func TestTXEncodingUTF8AndASCIIWithAutoRX(t *testing.T) {
+	_, linkA, linkB := tnc.NewFabric("KE0AAA", "KE0BBB")
+	a := New(Options{Link: linkA, MyCall: "KE0AAA", DownloadsDir: t.TempDir(), Keepalive: time.Hour, TextEncoding: proto.EncodingUTF8})
+	b := New(Options{Link: linkB, MyCall: "KE0BBB", DownloadsDir: t.TempDir(), Keepalive: time.Hour, TextEncoding: proto.EncodingASCII})
+	a.Start()
+	b.Start()
+	defer a.Close()
+	defer b.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := linkA.ConnectRF(ctx, "KE0BBB"); err != nil {
+		t.Fatal(err)
+	}
+	waitTelemetry(t, a, tnc.RoleISS)
+	waitTelemetry(t, b, tnc.RoleIRS)
+
+	unicode := "73 de KE0CPH 📻⚡😂👨‍👩‍👧‍👦"
+	if err := a.SendText(unicode); err != nil {
+		t.Fatal(err)
+	}
+	got := waitText(t, b, unicode)
+	if got.Text != unicode {
+		t.Fatalf("utf8 TX/RX %q", got.Text)
+	}
+
+	if err := a.Over(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitTelemetry(t, b, tnc.RoleISS)
+
+	if err := b.SendText(unicode); err != nil {
+		t.Fatal(err)
+	}
+	asciiWant := proto.ToASCII(unicode)
+	got = waitText(t, a, asciiWant)
+	if got.Text != asciiWant {
+		t.Fatalf("ascii TX %q want %q", got.Text, asciiWant)
+	}
+	if strings.Contains(got.Text, "📻") {
+		t.Fatal("ascii TX leaked emoji")
+	}
+
+	// RX stays UTF-8 even when the local station transmits ASCII.
+	if err := b.Over(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitTelemetry(t, a, tnc.RoleISS)
+	a.SetTextEncoding(proto.EncodingASCII)
+	if err := a.SendText("plain ASCII 73"); err != nil {
+		t.Fatal(err)
+	}
+	waitText(t, b, "plain ASCII 73")
+
+	if err := a.Over(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitTelemetry(t, b, tnc.RoleISS)
+	b.SetTextEncoding(proto.EncodingUTF8)
+	if err := b.SendText("こんにちは 📻"); err != nil {
+		t.Fatal(err)
+	}
+	got = waitText(t, a, "こんにちは 📻")
+	if got.Text != "こんにちは 📻" {
+		t.Fatalf("ascii-mode RX failed to decode UTF-8: %q", got.Text)
+	}
+}
+
 func TestOversizedUTF8TextSplitsOnRuneBoundary(t *testing.T) {
 	_, linkA, linkB := tnc.NewFabric("KE0AAA", "KE0BBB")
 	a := New(Options{Link: linkA, MyCall: "KE0AAA", DownloadsDir: t.TempDir(), Keepalive: time.Hour})

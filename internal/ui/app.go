@@ -27,12 +27,13 @@ type App struct {
 	window *qt.QMainWindow
 	status *qt.QStatusBar
 
-	remoteCall *qt.QLineEdit
-	connectBtn *qt.QPushButton
-	statusLbl  *qt.QLabel
-	turnLbl    *qt.QLabel
-	snrLbl     *qt.QLabel
-	gearLbl    *qt.QLabel
+	remoteCall  *qt.QLineEdit
+	connectBtn  *qt.QPushButton
+	encodingBox *qt.QComboBox
+	statusLbl   *qt.QLabel
+	turnLbl     *qt.QLabel
+	snrLbl      *qt.QLabel
+	gearLbl     *qt.QLabel
 
 	transcript *qt.QTextBrowser
 	typingLbl  *qt.QLabel
@@ -100,6 +101,15 @@ func (a *App) build() {
 	top.AddWidget(a.turnLbl.QWidget)
 	top.AddWidget(a.snrLbl.QWidget)
 	top.AddWidget(a.gearLbl.QWidget)
+	top.AddWidget(qt.NewQLabel3("Encoding").QWidget)
+	a.encodingBox = qt.NewQComboBox2()
+	a.encodingBox.AddItem("Unicode (UTF-8)")
+	a.encodingBox.AddItem("ASCII")
+	a.syncEncodingBox()
+	a.encodingBox.OnCurrentIndexChanged(func(index int) {
+		a.onEncodingChanged(index)
+	})
+	top.AddWidget(a.encodingBox.QWidget)
 	top.AddStretch()
 
 	a.transcript = qt.NewQTextBrowser2()
@@ -226,6 +236,7 @@ func (a *App) connect() {
 			MyCall:       cfg.MyCallsign,
 			DownloadsDir: cfg.DownloadsDir,
 			Keepalive:    time.Duration(cfg.KeepaliveSeconds) * time.Second,
+			TextEncoding: cfg.TextEncoding,
 		})
 		sess.Start()
 		go a.pump(sess)
@@ -253,6 +264,7 @@ func (a *App) connect() {
 			a.connectBtn.SetText("Disconnect")
 			a.connectBtn.SetEnabled(true)
 			a.setSessionEnabled(true)
+			a.applyEncodingToSession()
 			a.applyTelemetry(link.Snapshot())
 			if dest == "" {
 				a.appendSystem("Listening on IonLink. Waiting for an incoming connect, or enter a callsign and Connect again after Disconnect.")
@@ -464,7 +476,53 @@ func (a *App) openSettings() {
 		return
 	}
 	a.cfg = next
+	a.syncEncodingBox()
+	a.applyEncodingToSession()
 	a.status.ShowMessage("Settings saved")
+}
+
+func (a *App) encodingFromIndex(index int) string {
+	if index == 1 {
+		return config.EncodingASCII
+	}
+	return config.EncodingUTF8
+}
+
+func (a *App) syncEncodingBox() {
+	if a.encodingBox == nil {
+		return
+	}
+	if a.cfg.TextEncoding == config.EncodingASCII {
+		a.encodingBox.SetCurrentIndex(1)
+		return
+	}
+	a.encodingBox.SetCurrentIndex(0)
+}
+
+func (a *App) onEncodingChanged(index int) {
+	enc := a.encodingFromIndex(index)
+	if a.cfg.TextEncoding == enc {
+		return
+	}
+	a.cfg.TextEncoding = enc
+	a.cfg = a.cfg.Normalize()
+	if err := a.cfg.Save(); err != nil {
+		a.status.ShowMessage("Could not save encoding: " + err.Error())
+	} else if enc == config.EncodingASCII {
+		a.status.ShowMessage("TX encoding: ASCII")
+	} else {
+		a.status.ShowMessage("TX encoding: Unicode (UTF-8)")
+	}
+	a.applyEncodingToSession()
+}
+
+func (a *App) applyEncodingToSession() {
+	a.mu.Lock()
+	sess := a.sess
+	a.mu.Unlock()
+	if sess != nil {
+		sess.SetTextEncoding(a.cfg.TextEncoding)
+	}
 }
 
 func (a *App) applyTelemetry(t tnc.Telemetry) {

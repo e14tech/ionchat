@@ -21,6 +21,11 @@ const (
 	DefaultControlPort     = 8300
 	DefaultDataPort        = 8301
 	DefaultKeepaliveSecond = 30
+
+	// EncodingUTF8 sends TEXT as full Unicode UTF-8.
+	EncodingUTF8 = "utf8"
+	// EncodingASCII sanitises outgoing TEXT to 7-bit printable ASCII.
+	EncodingASCII = "ascii"
 )
 
 // Config holds operator settings for the chat window and IonLink TNC.
@@ -31,6 +36,7 @@ type Config struct {
 	DataPort         int    `json:"data_port"`
 	KeepaliveSeconds int    `json:"keepalive_seconds"`
 	DownloadsDir     string `json:"downloads_dir"`
+	TextEncoding     string `json:"text_encoding"`
 }
 
 // Dir returns the ionchat configuration directory.
@@ -72,6 +78,7 @@ func Default() Config {
 		DataPort:         DefaultDataPort,
 		KeepaliveSeconds: DefaultKeepaliveSecond,
 		DownloadsDir:     DefaultDownloadsDir(),
+		TextEncoding:     EncodingUTF8,
 	}.Normalize()
 }
 
@@ -152,7 +159,18 @@ func (c Config) Normalize() Config {
 	if c.DownloadsDir == "" {
 		c.DownloadsDir = DefaultDownloadsDir()
 	}
+	c.TextEncoding = NormalizeEncoding(c.TextEncoding)
 	return c
+}
+
+// NormalizeEncoding returns utf8 or ascii. Unknown values become utf8.
+func NormalizeEncoding(enc string) string {
+	switch strings.ToLower(strings.TrimSpace(enc)) {
+	case EncodingASCII, "ascii7", "7bit":
+		return EncodingASCII
+	default:
+		return EncodingUTF8
+	}
 }
 
 // ControlAddr returns host:control-port.

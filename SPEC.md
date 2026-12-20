@@ -118,8 +118,29 @@ a chat body to fit `MaxText` (4096 bytes) shall cut only on UTF-8 rune
 boundaries. A multi-byte character or ZWJ emoji sequence element must never
 be cut in half.
 
-A receiver shall validate the body with a UTF-8 checker. Invalid sequences
-are replaced with U+FFFD. Decoding must not panic.
+A receiver shall always auto-decode the body as UTF-8. That accepts both
+7-bit ASCII and multi-byte UTF-8, including emoji, with no separate wire
+flag. Invalid sequences are replaced with U+FFFD. Decoding must not panic.
+
+### TX encoding
+
+The operator may select the local **TX** encoding. The setting is stored as
+`text_encoding` in the JSON config: `"utf8"` (default) or `"ascii"`. It
+affects only outgoing `TEXT` frames.
+
+- `"utf8"`: the sanitised UTF-8 body is sent unchanged, including Unicode
+  and emoji.
+- `"ascii"`: the body is converted to clean 7-bit printable ASCII before
+  transmit:
+  1. Invalid UTF-8 is replaced with U+FFFD.
+  2. Common typographic characters are folded: `‘’‚‛` → `'`, `“”„‟` → `"`,
+     `–—―−` → `-`, `…` → `...`, and U+00A0 → space.
+  3. Every remaining rune outside printable ASCII (`0x20`–`0x7E`) is
+     replaced with `?`. That includes emoji, non-Latin scripts, and
+     control characters.
+
+RX decoding does not depend on the local TX setting. A station transmitting
+ASCII still displays incoming UTF-8 and emoji from the peer.
 
 ## 4. TYPING / IDLE
 

@@ -161,6 +161,31 @@ func TestTruncateAndSplitUTF8Boundaries(t *testing.T) {
 	}
 }
 
+func TestEncodeTXUTF8AndASCII(t *testing.T) {
+	unicode := "73 de KE0CPH 📻⚡😂👨‍👩‍👧‍👦"
+	if got := EncodeTX(unicode, EncodingUTF8); got != unicode {
+		t.Fatalf("utf8 TX changed body: %q", got)
+	}
+	ascii := EncodeTX(unicode, EncodingASCII)
+	if ascii != "73 de KE0CPH ??????????" {
+		// 📻 ⚡ 😂 plus the 7-rune family sequence (man ZWJ woman ZWJ girl ZWJ boy).
+		t.Fatalf("ascii TX %q", ascii)
+	}
+	for i := 0; i < len(ascii); i++ {
+		if ascii[i] < 0x20 || ascii[i] > 0x7e {
+			t.Fatalf("non-ascii byte 0x%02x in %q", ascii[i], ascii)
+		}
+	}
+
+	folded := ToASCII("“Hello” — it’s fine…")
+	if folded != "\"Hello\" - it's fine..." {
+		t.Fatalf("folded %q", folded)
+	}
+	if ToASCII("café") != "caf?" {
+		t.Fatalf("latin-1 fold %q", ToASCII("café"))
+	}
+}
+
 func TestEncodeTextRejectsOversizeAndInvalidUTF8(t *testing.T) {
 	if _, err := EncodeText(Text{Body: strings.Repeat("a", MaxText+1)}); err == nil {
 		t.Fatal("expected oversize rejection")
