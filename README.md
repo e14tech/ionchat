@@ -73,8 +73,7 @@ go test -race ./...
 1. Start IonLink (`ionlink --call YOURCALL --port 8300`).
 2. Start `ionchat`.
 3. Open **Settings** and enter **My Callsign**, TNC host/ports, keepalive
-   interval, downloads folder, and TX encoding (`Unicode (UTF-8)` or
-   `ASCII`). The same encoding selector is on the main toolbar.
+   interval, and the downloads folder.
 4. Enter the remote callsign and click **Connect**. Leave the remote
    callsign blank to attach to the TNC and wait for an incoming connect.
 5. Type a message and click **Send**, or **Attach File...** to queue a
@@ -83,13 +82,8 @@ go test -race ./...
 
 The transcript shows timestamped messages, system/RF events, and inline
 attachment cards with **Open** and **Save**. While the remote station is
-composing, a status line reads `<CALL> is typing...`.
-
-TX encoding defaults to Unicode (UTF-8). Switch the toolbar selector to
-ASCII when HF conditions are rough: outgoing chat is folded to 7-bit
-printable ASCII, with leftover non-ASCII runes replaced by `?`. Incoming
-messages are always decoded as UTF-8, so ASCII and emoji from the peer
-both display correctly.
+composing, a status line reads `<CALL> is typing...`. Chat text is always
+UTF-8, including emoji and other non-Latin scripts.
 
 Configuration is stored at `os.UserConfigDir()/ionchat/config.json` with
 mode `0600`.

@@ -15,7 +15,6 @@ type settingsDialog struct {
 	data     *qt.QSpinBox
 	keep     *qt.QSpinBox
 	download *qt.QLineEdit
-	encoding *qt.QComboBox
 }
 
 func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
@@ -23,7 +22,7 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	s := &settingsDialog{}
 	s.dlg = qt.NewQDialog(parent)
 	s.dlg.SetWindowTitle("Settings")
-	s.dlg.Resize(460, 320)
+	s.dlg.Resize(460, 280)
 
 	form := qt.NewQFormLayout(s.dlg.QWidget)
 	s.dlg.SetLayout(form.QLayout)
@@ -68,14 +67,6 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	})
 	form.AddRow3("Downloads Folder", row)
 
-	s.encoding = qt.NewQComboBox2()
-	s.encoding.AddItem("Unicode (UTF-8)")
-	s.encoding.AddItem("ASCII")
-	if cfg.TextEncoding == config.EncodingASCII {
-		s.encoding.SetCurrentIndex(1)
-	}
-	form.AddRow3("TX Encoding", s.encoding.QWidget)
-
 	buttons := qt.NewQDialogButtonBox4(qt.QDialogButtonBox__Ok | qt.QDialogButtonBox__Cancel)
 	form.AddRowWithWidget(buttons.QWidget)
 	buttons.OnAccepted(s.dlg.Accept)
@@ -95,13 +86,5 @@ func (s *settingsDialog) config() config.Config {
 		DataPort:         s.data.Value(),
 		KeepaliveSeconds: s.keep.Value(),
 		DownloadsDir:     s.download.Text(),
-		TextEncoding:     encodingFromCombo(s.encoding.CurrentIndex()),
 	}.Normalize()
-}
-
-func encodingFromCombo(index int) string {
-	if index == 1 {
-		return config.EncodingASCII
-	}
-	return config.EncodingUTF8
 }
