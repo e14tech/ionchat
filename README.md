@@ -24,7 +24,9 @@ development files.
 
 ionchat uses the standard library plus `github.com/mappu/miqt`.
 
-The wire format is specified in [SPEC.md](SPEC.md).
+The wire format is specified in [SPEC.md](SPEC.md). Chat text and attachment
+filenames are UTF-8, including emoji and other non-Latin scripts, and travel
+unchanged on IonLink's 8-bit ARQ data stream.
 
 ## Requirements
 

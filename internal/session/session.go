@@ -173,12 +173,21 @@ func (s *Session) Snapshot() tnc.Telemetry {
 }
 
 // SendText queues a UTF-8 chat message. IRS stations request BREAK.
+// Oversized bodies are split on rune boundaries so emoji and other
+// multi-byte characters are never cut in half.
 func (s *Session) SendText(text string) error {
 	text = strings.TrimRight(text, "\r\n")
+	text = proto.SanitizeUTF8(text)
 	if strings.TrimSpace(text) == "" {
 		return fmt.Errorf("session: empty message")
 	}
-	s.enqueue(outbound{kind: "text", text: text})
+	parts := proto.SplitUTF8(text, proto.MaxText)
+	if len(parts) == 0 {
+		return fmt.Errorf("session: empty message")
+	}
+	for _, part := range parts {
+		s.enqueue(outbound{kind: "text", text: part})
+	}
 	_ = s.SetTyping(false)
 	return s.kick()
 }
@@ -325,7 +334,7 @@ func (s *Session) sendFileNow(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	name := sanitizeName(filepath.Base(path))
+	name := proto.ClipFilename(sanitizeName(filepath.Base(path)))
 	start, err := proto.EncodeFileStart(proto.FileStart{ID: id, Size: uint64(size), SHA256: sum, Name: name})
 	if err != nil {
 		return err
@@ -506,7 +515,7 @@ func (s *Session) onFileStart(payload []byte) {
 		s.emit(Event{Kind: EventFileError, Err: err, Text: err.Error()})
 		return
 	}
-	name := sanitizeName(fs.Name)
+	name := proto.ClipFilename(sanitizeName(fs.Name))
 	path := uniquePath(filepath.Join(s.opts.DownloadsDir, name))
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -711,6 +720,7 @@ func idKey(id [proto.IDSize]byte) string {
 }
 
 func sanitizeName(name string) string {
+	name = proto.SanitizeUTF8(name)
 	name = filepath.Base(strings.TrimSpace(name))
 	name = strings.Map(func(r rune) rune {
 		if r == os.PathSeparator || r == '/' || r == '\\' || r < 32 {
@@ -721,7 +731,8 @@ func sanitizeName(name string) string {
 		}
 		return r
 	}, name)
-	if name == "" || name == "." || name == ".." {
+	name = proto.ClipFilename(name)
+	if name == "." || name == ".." {
 		return "attachment.bin"
 	}
 	return name

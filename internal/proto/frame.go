@@ -175,7 +175,7 @@ func knownType(t Type) bool {
 	}
 }
 
-// EncodeText builds a TEXT frame.
+// EncodeText builds a TEXT frame. The body is stored as raw UTF-8 bytes.
 func EncodeText(msg Text) (Frame, error) {
 	if !utf8.ValidString(msg.Body) {
 		return Frame{}, ErrInvalidUTF8
@@ -191,7 +191,8 @@ func EncodeText(msg Text) (Frame, error) {
 	return Frame{Type: TypeText, Payload: payload}, nil
 }
 
-// DecodeText parses a TEXT payload.
+// DecodeText parses a TEXT payload. Invalid UTF-8 is replaced with U+FFFD
+// so a corrupted body cannot panic the session or UI.
 func DecodeText(payload []byte) (Text, error) {
 	if len(payload) < IDSize+8+2 {
 		return Text{}, ErrTruncated
@@ -203,11 +204,7 @@ func DecodeText(payload []byte) (Text, error) {
 	if IDSize+10+n != len(payload) {
 		return Text{}, ErrInvalidField
 	}
-	body := payload[IDSize+10:]
-	if !utf8.Valid(body) {
-		return Text{}, ErrInvalidUTF8
-	}
-	msg.Body = string(body)
+	msg.Body = SanitizeUTF8Bytes(payload[IDSize+10:])
 	return msg, nil
 }
 
@@ -220,7 +217,7 @@ func EncodeIdle() Frame { return Frame{Type: TypeIdle} }
 // EncodeKeepalive builds a KEEPALIVE heartbeat with an empty payload.
 func EncodeKeepalive() Frame { return Frame{Type: TypeKeepalive} }
 
-// EncodeFileStart builds a FILE_START frame.
+// EncodeFileStart builds a FILE_START frame. The filename is stored as raw UTF-8 bytes.
 func EncodeFileStart(fs FileStart) (Frame, error) {
 	if !utf8.ValidString(fs.Name) {
 		return Frame{}, ErrInvalidUTF8
@@ -251,10 +248,10 @@ func DecodeFileStart(payload []byte) (FileStart, error) {
 		return FileStart{}, ErrInvalidField
 	}
 	name := payload[IDSize+10+HashSize:]
-	if n == 0 || n > MaxName || !utf8.Valid(name) {
+	if n == 0 || n > MaxName {
 		return FileStart{}, ErrInvalidField
 	}
-	fs.Name = string(name)
+	fs.Name = ClipFilename(SanitizeUTF8Bytes(name))
 	return fs, nil
 }
 

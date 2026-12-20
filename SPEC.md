@@ -107,6 +107,20 @@ byte is the ping.
 | 24 | 2 | UTF-8 byte length `L`, `L ≤ 4096` |
 | 26 | L | UTF-8 message body |
 
+`TEXT` payloads are UTF-8 encoded. The body may contain the full Unicode
+repertoire, including non-Latin scripts and emoji such as
+`73 de KE0CPH 📻⚡😂👨‍👩‍👧‍👦`. IonLink's ARQ data stream is 8-bit clean, so
+ionchat copies those UTF-8 bytes unchanged. Implementations must not strip
+non-ASCII characters.
+
+`L` is a byte count, not a rune count. A sender that must split or truncate
+a chat body to fit `MaxText` (4096 bytes) shall cut only on UTF-8 rune
+boundaries. A multi-byte character or ZWJ emoji sequence element must never
+be cut in half.
+
+A receiver shall validate the body with a UTF-8 checker. Invalid sequences
+are replaced with U+FFFD. Decoding must not panic.
+
 ## 4. TYPING / IDLE
 
 While the local station holds ISS and the compose field is non-empty,
@@ -135,8 +149,13 @@ Default chunk size is 1024 bytes.
 | 56 | 2 | Filename length `L`, `1 ≤ L ≤ 255` |
 | 58 | L | UTF-8 filename |
 
+`FILE` filenames are UTF-8 encoded and may contain full Unicode, including
+emoji. `L` is a byte count. If a name must be shortened to 255 bytes, the
+cut is made on a UTF-8 rune boundary.
+
 The receiver stores the file under the configured downloads folder after
-sanitising the basename.
+sanitising the basename. Invalid UTF-8 in a received name is replaced with
+U+FFFD before the file is created.
 
 ### FILE_CHUNK
 

@@ -4,7 +4,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"html"
 	"io"
 	"os"
 	"path/filepath"
@@ -138,7 +137,7 @@ func (a *App) build() {
 		sess := a.sess
 		a.mu.Unlock()
 		if sess != nil {
-			_ = sess.SetTyping(strings.TrimSpace(text) != "")
+			_ = sess.SetTyping(composeText(text) != "")
 		}
 	})
 	a.sendBtn.OnClicked(a.sendClicked)
@@ -307,8 +306,7 @@ func (a *App) handleSessionEvent(ev session.Event) {
 		if who == "" {
 			who = a.cfg.MyCallsign
 		}
-		a.transcript.Append(fmt.Sprintf("<p><span style='color:#666'>[%s]</span> <b>%s:</b> %s</p>",
-			html.EscapeString(ts), html.EscapeString(who), html.EscapeString(ev.Text)))
+		a.transcript.Append(transcriptMessageHTML(ts, who, ev.Text))
 		a.transcript.MoveCursor(qt.QTextCursor__End)
 		a.typingLbl.SetText("")
 	case session.EventTyping:
@@ -340,11 +338,7 @@ func (a *App) handleSessionEvent(ev session.Event) {
 			a.mu.Unlock()
 		}
 		if ev.Incoming {
-			a.transcript.Append(fmt.Sprintf(
-				"<div style='border:1px solid #bbb; padding:6px; margin:4px 0;'><b>Attachment:</b> %s (%s)<br>"+
-					"<a href='open:%s'>Open</a> &nbsp; <a href='save:%s'>Save</a></div>",
-				html.EscapeString(ev.FileName), formatSize(ev.Total),
-				html.EscapeString(ev.FileID), html.EscapeString(ev.FileID)))
+			a.transcript.Append(transcriptAttachmentHTML(ev.FileName, formatSize(ev.Total), ev.FileID))
 		} else {
 			a.appendSystem("Sent file " + ev.FileName + " (SHA-256 verified)")
 		}
@@ -372,7 +366,7 @@ func (a *App) handleSessionEvent(ev session.Event) {
 }
 
 func (a *App) sendClicked() {
-	text := strings.TrimSpace(a.compose.Text())
+	text := composeText(a.compose.Text())
 	if text == "" {
 		return
 	}
@@ -443,7 +437,7 @@ func (a *App) onAnchor(u *qt.QUrl) {
 	}
 	switch kind {
 	case "open":
-		qt.QDesktopServices_OpenUrl(qt.NewQUrl3("file://" + path))
+		qt.QDesktopServices_OpenUrl(qt.NewQUrl3(fileURL(path)))
 	case "save":
 		dest := qt.QFileDialog_GetSaveFileName3(a.window.QWidget, "Save Attachment", filepath.Join(a.cfg.DownloadsDir, filepath.Base(path)))
 		if dest == "" {
@@ -514,7 +508,7 @@ func (a *App) setSessionEnabled(on bool) {
 }
 
 func (a *App) appendSystem(text string) {
-	a.transcript.Append("<p style='color:#555'><i>" + html.EscapeString(text) + "</i></p>")
+	a.transcript.Append(transcriptSystemHTML(text))
 	a.transcript.MoveCursor(qt.QTextCursor__End)
 }
 

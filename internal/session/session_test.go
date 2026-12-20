@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/e14tech/ionchat/internal/proto"
 	"github.com/e14tech/ionchat/internal/tnc"
@@ -153,6 +155,111 @@ func TestCorruptedAttachmentRejected(t *testing.T) {
 		}
 	}
 	t.Fatal("timed out waiting for hash rejection")
+}
+
+func TestUnicodeChatAndFilenameRoundTrip(t *testing.T) {
+	_, linkA, linkB := tnc.NewFabric("KE0AAA", "KE0BBB")
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	a := New(Options{Link: linkA, MyCall: "KE0AAA", DownloadsDir: dirA, Keepalive: time.Hour})
+	b := New(Options{Link: linkB, MyCall: "KE0BBB", DownloadsDir: dirB, Keepalive: time.Hour})
+	a.Start()
+	b.Start()
+	defer a.Close()
+	defer b.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := linkA.ConnectRF(ctx, "KE0BBB"); err != nil {
+		t.Fatal(err)
+	}
+	waitTelemetry(t, a, tnc.RoleISS)
+	waitTelemetry(t, b, tnc.RoleIRS)
+
+	messages := []string{
+		"73 de KE0CPH 📻⚡😂👨‍👩‍👧‍👦",
+		"👨‍👩‍👧‍👦",
+		"こんにちは世界",
+		"Привет, 73!",
+	}
+	for _, msg := range messages {
+		if err := a.SendText(msg); err != nil {
+			t.Fatal(err)
+		}
+		got := waitText(t, b, msg)
+		if got.Text != msg {
+			t.Fatalf("got %q want %q", got.Text, msg)
+		}
+		if !utf8.ValidString(got.Text) {
+			t.Fatalf("received invalid UTF-8: %q", got.Text)
+		}
+	}
+
+	srcName := "отчёт-📻.txt"
+	src := filepath.Join(dirA, srcName)
+	payload := []byte("unicode-filename-payload")
+	if err := os.WriteFile(src, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SendFile(src); err != nil {
+		t.Fatal(err)
+	}
+	done := waitFileDone(t, b)
+	if done.FileName != srcName {
+		t.Fatalf("filename %q want %q", done.FileName, srcName)
+	}
+	gotBytes, err := os.ReadFile(done.FilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBytes) != string(payload) {
+		t.Fatal("unicode filename transfer payload mismatch")
+	}
+}
+
+func TestOversizedUTF8TextSplitsOnRuneBoundary(t *testing.T) {
+	_, linkA, linkB := tnc.NewFabric("KE0AAA", "KE0BBB")
+	a := New(Options{Link: linkA, MyCall: "KE0AAA", DownloadsDir: t.TempDir(), Keepalive: time.Hour})
+	b := New(Options{Link: linkB, MyCall: "KE0BBB", DownloadsDir: t.TempDir(), Keepalive: time.Hour})
+	a.Start()
+	b.Start()
+	defer a.Close()
+	defer b.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := linkA.ConnectRF(ctx, "KE0BBB"); err != nil {
+		t.Fatal(err)
+	}
+	waitTelemetry(t, a, tnc.RoleISS)
+	waitTelemetry(t, b, tnc.RoleIRS)
+
+	body := strings.Repeat("a", proto.MaxText-2) + "📻⚡👨‍👩‍👧‍👦"
+	if err := a.SendText(body); err != nil {
+		t.Fatal(err)
+	}
+
+	var got strings.Builder
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && got.Len() < len(body) {
+		select {
+		case ev := <-b.Events():
+			if ev.Kind == EventText && ev.From == "KE0AAA" {
+				if !utf8.ValidString(ev.Text) {
+					t.Fatalf("split produced invalid UTF-8: %q", ev.Text)
+				}
+				if len(ev.Text) > proto.MaxText {
+					t.Fatalf("part len %d exceeds MaxText", len(ev.Text))
+				}
+				got.WriteString(ev.Text)
+			}
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if got.String() != body {
+		t.Fatalf("reassembled %q want %q", got.String(), body)
+	}
 }
 
 func waitText(t *testing.T, s *Session, body string) Event {
