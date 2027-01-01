@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -20,6 +21,19 @@ import (
 	"github.com/e14tech/ionchat/internal/version"
 )
 
+const windowStyle = `
+QMainWindow, QDialog, QWidget { background: #f3f6fa; color: #1d2430; font-size: 13px; font-family: "DejaVu Sans", "Symbola", "Emoji One", "Noto Color Emoji"; }
+QTextBrowser { background: #ffffff; border: 1px solid #c9d4e3; border-radius: 6px; padding: 8px; }
+QPlainTextEdit { background: #ffffff; border: 1px solid #c9d4e3; border-radius: 6px; padding: 6px; }
+QLineEdit, QComboBox, QSpinBox { background: #ffffff; border: 1px solid #c9d4e3; border-radius: 4px; padding: 3px 6px; }
+QPushButton { background: #e7eef7; border: 1px solid #b7c6d8; border-radius: 4px; padding: 5px 12px; }
+QPushButton:hover { background: #d7e4f4; }
+QPushButton:disabled { color: #8a93a0; background: #eef1f5; }
+QPushButton#sendBtn { background: #2f6fbf; color: white; border: 1px solid #255a9c; font-weight: bold; }
+QPushButton#sendBtn:hover { background: #3b7dcf; }
+QPushButton#listenBtn:checked { background: #f0c14b; border-color: #c9a227; }
+`
+
 // App is the main chat window.
 type App struct {
 	cfg config.Config
@@ -27,26 +41,36 @@ type App struct {
 	window *qt.QMainWindow
 	status *qt.QStatusBar
 
-	remoteCall *qt.QLineEdit
-	connectBtn *qt.QPushButton
-	statusLbl  *qt.QLabel
-	turnLbl    *qt.QLabel
-	snrLbl     *qt.QLabel
-	gearLbl    *qt.QLabel
+	remoteCall    *qt.QLineEdit
+	connectBtn    *qt.QPushButton
+	disconnectBtn *qt.QPushButton
+	listenBtn     *qt.QPushButton
+	hintLbl       *qt.QLabel
+
+	connLbl   *qt.QLabel
+	turnLbl   *qt.QLabel
+	busyLight *qt.QLabel
+	busyText  *qt.QLabel
+	pttLight  *qt.QLabel
+	snrLbl    *qt.QLabel
+	gearLbl   *qt.QLabel
+	bufLbl    *qt.QLabel
 
 	transcript *qt.QTextBrowser
 	typingLbl  *qt.QLabel
 	progress   *qt.QProgressBar
 
-	compose   *qt.QLineEdit
+	emojiBtn  *qt.QPushButton
 	attachBtn *qt.QPushButton
+	compose   *qt.QPlainTextEdit
 	sendBtn   *qt.QPushButton
-	turnBtn   *qt.QPushButton
 
-	mu    sync.Mutex
-	link  tnc.Link
-	sess  *session.Session
-	files map[string]string
+	mu       sync.Mutex
+	link     tnc.Link
+	sess     *session.Session
+	proc     *tnc.Process
+	files    map[string]string
+	settings *settingsDialog
 }
 
 // New loads configuration and builds the main window.
@@ -57,9 +81,7 @@ func New() (*App, error) {
 	}
 	a := &App{cfg: cfg.Normalize(), files: make(map[string]string)}
 	a.build()
-	if a.cfg.MyCallsign == "" {
-		a.status.ShowMessage("Set My Callsign in Settings before connecting")
-	}
+	a.refreshGate()
 	return a, nil
 }
 
@@ -70,44 +92,69 @@ func (a *App) Show() {
 
 func (a *App) build() {
 	a.window = qt.NewQMainWindow2()
-	a.window.SetWindowTitle("ionchat")
-	a.window.Resize(860, 620)
+	a.window.SetWindowTitle("IonChat")
+	a.window.Resize(920, 680)
+	a.window.SetStyleSheet(windowStyle)
 
 	a.buildMenus()
 
 	central := qt.NewQWidget2()
 	root := qt.NewQVBoxLayout(central)
+	root.SetContentsMargins(10, 10, 10, 10)
 	central.SetLayout(root.QLayout)
 
 	top := qt.NewQHBoxLayout2()
 	root.AddLayout(top.QLayout)
-
-	top.AddWidget(qt.NewQLabel3("Callsign").QWidget)
+	top.AddWidget(qt.NewQLabel3("Call").QWidget)
 	a.remoteCall = qt.NewQLineEdit2()
-	a.remoteCall.SetPlaceholderText("Remote callsign")
+	a.remoteCall.SetPlaceholderText("Other station")
 	a.remoteCall.SetMaxLength(10)
 	top.AddWidget(a.remoteCall.QWidget)
-
 	a.connectBtn = qt.NewQPushButton3("Connect")
+	a.disconnectBtn = qt.NewQPushButton3("Disconnect")
+	a.listenBtn = qt.NewQPushButton3("Listen")
+	a.listenBtn.SetCheckable(true)
 	top.AddWidget(a.connectBtn.QWidget)
-	a.connectBtn.OnClicked(a.toggleConnect)
-
-	a.statusLbl = qt.NewQLabel3("Status: DISC")
-	a.turnLbl = qt.NewQLabel3("Turn: —")
-	a.snrLbl = qt.NewQLabel3("SNR: —")
-	a.gearLbl = qt.NewQLabel3("Gear: —")
-	top.AddWidget(a.statusLbl.QWidget)
-	top.AddWidget(a.turnLbl.QWidget)
-	top.AddWidget(a.snrLbl.QWidget)
-	top.AddWidget(a.gearLbl.QWidget)
+	top.AddWidget(a.disconnectBtn.QWidget)
+	top.AddWidget(a.listenBtn.QWidget)
 	top.AddStretch()
+	a.connectBtn.OnClicked(a.connectClicked)
+	a.disconnectBtn.OnClicked(a.disconnectClicked)
+	a.listenBtn.OnClicked(a.listenClicked)
+
+	a.hintLbl = qt.NewQLabel3(config.CallsignHint)
+	a.hintLbl.SetStyleSheet("color:#8a5a00;")
+	root.AddWidget(a.hintLbl.QWidget)
+
+	strip := qt.NewQHBoxLayout2()
+	root.AddLayout(strip.QLayout)
+	a.connLbl = qt.NewQLabel3("Disconnected")
+	a.turnLbl = qt.NewQLabel3("Turn: —")
+	a.busyLight = newLight()
+	a.busyText = qt.NewQLabel3("BUSY")
+	a.pttLight = newLight()
+	a.snrLbl = qt.NewQLabel3("SNR: —")
+	a.gearLbl = qt.NewQLabel3("GEAR: —")
+	a.bufLbl = qt.NewQLabel3("BUFFER: —")
+	strip.AddWidget(a.connLbl.QWidget)
+	strip.AddWidget(a.turnLbl.QWidget)
+	strip.AddWidget(a.busyLight.QWidget)
+	strip.AddWidget(a.busyText.QWidget)
+	strip.AddWidget(qt.NewQLabel3("TX").QWidget)
+	strip.AddWidget(a.pttLight.QWidget)
+	strip.AddWidget(a.snrLbl.QWidget)
+	strip.AddWidget(a.gearLbl.QWidget)
+	strip.AddWidget(a.bufLbl.QWidget)
+	strip.AddStretch()
+	a.setBusyLight("off")
+	a.setPTTLight(false)
 
 	a.transcript = qt.NewQTextBrowser2()
 	a.transcript.SetReadOnly(true)
 	a.transcript.SetOpenLinks(false)
 	a.transcript.SetOpenExternalLinks(false)
 	a.transcript.OnAnchorClicked(a.onAnchor)
-	root.AddWidget(a.transcript.QWidget)
+	root.AddWidget2(a.transcript.QWidget, 1)
 
 	a.typingLbl = qt.NewQLabel3("")
 	a.typingLbl.SetStyleSheet("color: #666; font-style: italic;")
@@ -121,39 +168,79 @@ func (a *App) build() {
 
 	bottom := qt.NewQHBoxLayout2()
 	root.AddLayout(bottom.QLayout)
-	a.compose = qt.NewQLineEdit2()
-	a.compose.SetPlaceholderText("Type a message")
-	bottom.AddWidget(a.compose.QWidget)
-	a.attachBtn = qt.NewQPushButton3("Attach File...")
+	a.emojiBtn = qt.NewQPushButton3("😊")
+	a.emojiBtn.SetToolTip("Insert emoji")
+	a.attachBtn = qt.NewQPushButton3("📎")
+	a.attachBtn.SetToolTip("Attach a file")
+	a.compose = qt.NewQPlainTextEdit2()
+	a.compose.SetPlaceholderText("Type a message. Enter sends, Shift+Enter adds a line.")
+	a.compose.SetFixedHeight(72)
+	a.compose.SetTabChangesFocus(true)
 	a.sendBtn = qt.NewQPushButton3("Send")
-	a.turnBtn = qt.NewQPushButton3("Over / Break")
+	bottom.AddWidget(a.emojiBtn.QWidget)
 	bottom.AddWidget(a.attachBtn.QWidget)
+	bottom.AddWidget2(a.compose.QWidget, 1)
 	bottom.AddWidget(a.sendBtn.QWidget)
-	bottom.AddWidget(a.turnBtn.QWidget)
 
-	a.compose.OnReturnPressed(a.sendClicked)
-	a.compose.OnTextEdited(func(text string) {
+	a.compose.OnKeyPressEvent(func(super func(e *qt.QKeyEvent), e *qt.QKeyEvent) {
+		key := e.Key()
+		if (key == int(qt.Key_Return) || key == int(qt.Key_Enter)) && e.Modifiers()&qt.ShiftModifier == 0 {
+			a.sendClicked()
+			return
+		}
+		super(e)
+	})
+	a.compose.OnTextChanged(func() {
 		a.mu.Lock()
 		sess := a.sess
 		a.mu.Unlock()
 		if sess != nil {
-			_ = sess.SetTyping(composeText(text) != "")
+			_ = sess.SetTyping(composeText(a.compose.ToPlainText()) != "")
 		}
 	})
 	a.sendBtn.OnClicked(a.sendClicked)
 	a.attachBtn.OnClicked(a.attachClicked)
-	a.turnBtn.OnClicked(a.turnClicked)
+	a.emojiBtn.OnClicked(a.openEmojiPicker)
 
 	a.window.SetCentralWidget(central)
 	a.status = qt.NewQStatusBar2()
 	a.window.SetStatusBar(a.status)
 	a.status.ShowMessage("Ready")
 	a.setSessionEnabled(false)
+	a.disconnectBtn.SetEnabled(false)
 
 	a.window.OnCloseEvent(func(super func(event *qt.QCloseEvent), event *qt.QCloseEvent) {
-		a.disconnect()
+		a.shutdown()
 		super(event)
 	})
+}
+
+func newLight() *qt.QLabel {
+	lbl := qt.NewQLabel3("")
+	lbl.SetFixedSize2(14, 14)
+	return lbl
+}
+
+func (a *App) setBusyLight(state string) {
+	color := "#c5cdd6"
+	label := "BUSY"
+	switch state {
+	case "busy":
+		color = "#d32f2f"
+	case "listening":
+		color = "#f0a202"
+		label = "LISTENING"
+	}
+	a.busyLight.SetStyleSheet("background:" + color + "; border-radius:7px; border:1px solid #8a93a0;")
+	a.busyText.SetText(label)
+}
+
+func (a *App) setPTTLight(on bool) {
+	color := "#c5cdd6"
+	if on {
+		color = "#d32f2f"
+	}
+	a.pttLight.SetStyleSheet("background:" + color + "; border-radius:7px; border:1px solid #8a93a0;")
 }
 
 func (a *App) buildMenus() {
@@ -170,102 +257,201 @@ func (a *App) buildMenus() {
 	quit.OnTriggered(func() { a.window.Close() })
 
 	helpMenu := bar.AddMenuWithTitle("&Help")
-	about := helpMenu.QWidget.AddActionWithText("&About ionchat")
+	about := helpMenu.QWidget.AddActionWithText("&About IonChat")
 	about.SetMenuRole(qt.QAction__AboutRole)
 	about.OnTriggered(func() {
-		qt.QMessageBox_Information(a.window.QWidget, "About ionchat",
-			"ionchat "+version.String()+"\nHF keyboard-to-keyboard chat and file transfer\nIonLink TCP TNC  ·  Qt 6")
+		qt.QMessageBox_Information(a.window.QWidget, "About IonChat",
+			"IonChat "+version.String()+"\nHF keyboard-to-keyboard chat and file transfer\nIonLink TCP TNC  ·  Qt 6")
 	})
 	a.window.SetMenuBar(bar)
 }
 
-func (a *App) toggleConnect() {
-	a.mu.Lock()
-	connected := a.link != nil
-	a.mu.Unlock()
-	if connected {
-		a.disconnect()
-		return
+func (a *App) refreshGate() {
+	ready := a.cfg.CallsignReady()
+	a.hintLbl.SetVisible(!ready)
+	a.connectBtn.SetEnabled(ready)
+	a.listenBtn.SetEnabled(ready)
+	if !ready {
+		a.sendBtn.SetEnabled(false)
+		a.status.ShowMessage(config.CallsignHint)
 	}
-	a.connect()
 }
 
-func (a *App) connect() {
-	if strings.TrimSpace(a.cfg.MyCallsign) == "" {
-		a.errorBox("Connect", "Set My Callsign in Settings before connecting.")
+func (a *App) connectClicked() {
+	if !a.cfg.CallsignReady() {
+		a.errorBox("Connect", config.CallsignHint)
 		a.openSettings()
-		if strings.TrimSpace(a.cfg.MyCallsign) == "" {
-			return
-		}
+		return
 	}
 	dest := strings.ToUpper(strings.TrimSpace(a.remoteCall.Text()))
+	if dest == "" {
+		a.errorBox("Connect", "Enter the other station's callsign.")
+		return
+	}
 	a.connectBtn.SetEnabled(false)
-	a.status.ShowMessage("Connecting to IonLink TNC...")
-	cfg := a.cfg
+	a.status.ShowMessage("Connecting...")
+	go a.connectRF(dest)
+}
 
+func (a *App) listenClicked() {
+	if !a.cfg.CallsignReady() {
+		a.listenBtn.SetChecked(false)
+		a.errorBox("Listen", config.CallsignHint)
+		return
+	}
+	on := a.listenBtn.IsChecked()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		link, err := tnc.Dial(ctx, tnc.Options{
-			Host:        cfg.Host,
-			ControlPort: cfg.ControlPort,
-			DataPort:    cfg.DataPort,
-			MyCall:      cfg.MyCallsign,
-			Reconnect:   true,
-		})
-		if err != nil {
-			mainthread.Start(func() {
-				a.connectBtn.SetEnabled(true)
-				a.errorBox("IonLink TNC", err.Error())
-				a.status.ShowMessage("TNC connection failed")
-			})
-			return
-		}
-		sess := session.New(session.Options{
-			Link:         link,
-			MyCall:       cfg.MyCallsign,
-			DownloadsDir: cfg.DownloadsDir,
-			Keepalive:    time.Duration(cfg.KeepaliveSeconds) * time.Second,
-		})
-		sess.Start()
-		go a.pump(sess)
-
-		if dest != "" {
-			cctx, ccancel := context.WithTimeout(context.Background(), 60*time.Second)
-			err = link.ConnectRF(cctx, dest)
-			ccancel()
-			if err != nil {
-				sess.Close()
+		if on {
+			if err := a.ensureTNC(); err != nil {
 				mainthread.Start(func() {
-					a.connectBtn.SetEnabled(true)
-					a.errorBox("Connect", err.Error())
-					a.status.ShowMessage("RF connect failed")
+					a.listenBtn.SetChecked(false)
+					a.showTNCError(err)
 				})
 				return
 			}
 		}
-
+		a.mu.Lock()
+		link := a.link
+		a.mu.Unlock()
+		if link == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := link.SetListen(ctx, on)
+		cancel()
 		mainthread.Start(func() {
-			a.mu.Lock()
-			a.link = link
-			a.sess = sess
-			a.mu.Unlock()
-			a.connectBtn.SetText("Disconnect")
-			a.connectBtn.SetEnabled(true)
-			a.setSessionEnabled(true)
-			a.applyTelemetry(link.Snapshot())
-			if dest == "" {
-				a.appendSystem("Listening on IonLink. Waiting for an incoming connect, or enter a callsign and Connect again after Disconnect.")
-				a.status.ShowMessage("TNC connected; listening")
+			if err != nil {
+				a.listenBtn.SetChecked(!on)
+				a.errorBox("Listen", err.Error())
+				return
+			}
+			if on {
+				a.appendSystem("Listening for incoming connects")
+				a.status.ShowMessage("Listening")
 			} else {
-				a.appendSystem("Connected to " + dest)
-				a.status.ShowMessage("Connected to " + dest)
+				a.appendSystem("Listen off")
+				a.status.ShowMessage("Listen off")
 			}
 		})
 	}()
 }
 
-func (a *App) disconnect() {
+func (a *App) connectRF(dest string) {
+	if err := a.ensureTNC(); err != nil {
+		mainthread.Start(func() {
+			a.refreshGate()
+			a.showTNCError(err)
+		})
+		return
+	}
+	a.mu.Lock()
+	link := a.link
+	a.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	err := link.ConnectRF(ctx, dest)
+	cancel()
+	mainthread.Start(func() {
+		a.refreshGate()
+		if err != nil {
+			a.errorBox("Connect", err.Error())
+			a.status.ShowMessage("RF connect failed")
+			return
+		}
+		a.disconnectBtn.SetEnabled(true)
+		a.setSessionEnabled(true)
+		a.applyTelemetry(link.Snapshot())
+		a.appendSystem("Connected to " + dest)
+		a.status.ShowMessage("Connected to " + dest)
+	})
+}
+
+func (a *App) ensureTNC() error {
+	a.mu.Lock()
+	if a.link != nil {
+		a.mu.Unlock()
+		return nil
+	}
+	cfg := a.cfg
+	a.mu.Unlock()
+
+	if cfg.LaunchIonLink {
+		if tnc.PortInUse(cfg.Host, cfg.ControlPort) {
+			return tnc.ErrInUse
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		proc, err := tnc.StartIonLink(ctx, cfg.LaunchOptions())
+		cancel()
+		if err != nil {
+			return err
+		}
+		a.mu.Lock()
+		a.proc = proc
+		a.mu.Unlock()
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	link, err := tnc.Dial(ctx, tnc.Options{
+		Host:        cfg.Host,
+		ControlPort: cfg.ControlPort,
+		DataPort:    cfg.DataPort,
+		MyCall:      cfg.MyCallsign,
+		Bandwidth:   cfg.Bandwidth,
+		Reconnect:   true,
+	})
+	if err != nil {
+		a.stopIonLink()
+		if tnc.PortInUse(cfg.Host, cfg.ControlPort) && cfg.LaunchIonLink {
+			return tnc.ErrInUse
+		}
+		return err
+	}
+	sess := session.New(session.Options{
+		Link:         link,
+		MyCall:       cfg.MyCallsign,
+		DownloadsDir: cfg.DownloadsDir,
+		Keepalive:    time.Duration(cfg.KeepaliveSeconds) * time.Second,
+	})
+	sess.Start()
+	go a.pump(sess)
+
+	a.mu.Lock()
+	a.link = link
+	a.sess = sess
+	a.mu.Unlock()
+	mainthread.Start(func() {
+		a.disconnectBtn.SetEnabled(true)
+		a.setSessionEnabled(true)
+		a.applyTelemetry(link.Snapshot())
+	})
+	return nil
+}
+
+func (a *App) showTNCError(err error) {
+	if errors.Is(err, tnc.ErrInUse) {
+		a.errorBox("IonLink", "IonLink is already in use")
+		a.status.ShowMessage("IonLink is already in use")
+		return
+	}
+	a.errorBox("IonLink", err.Error())
+	a.status.ShowMessage("IonLink connection failed")
+}
+
+func (a *App) disconnectClicked() {
+	a.mu.Lock()
+	link := a.link
+	a.mu.Unlock()
+	if link != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = link.DisconnectRF(ctx)
+		cancel()
+	}
+	a.appendSystem("Disconnected")
+	a.applyTelemetry(tnc.Telemetry{State: tnc.StateDisc})
+	a.status.ShowMessage("Disconnected")
+}
+
+func (a *App) shutdown() {
 	a.mu.Lock()
 	sess := a.sess
 	link := a.link
@@ -273,20 +459,26 @@ func (a *App) disconnect() {
 	a.link = nil
 	a.mu.Unlock()
 	if sess != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = link.DisconnectRF(ctx)
-		cancel()
+		if link != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = link.DisconnectRF(ctx)
+			cancel()
+		}
 		sess.Close()
 	} else if link != nil {
 		_ = link.Close()
 	}
-	a.connectBtn.SetText("Connect")
-	a.connectBtn.SetEnabled(true)
-	a.setSessionEnabled(false)
-	a.applyTelemetry(tnc.Telemetry{State: tnc.StateDisc})
-	a.typingLbl.SetText("")
-	a.progress.SetVisible(false)
-	a.status.ShowMessage("Disconnected")
+	a.stopIonLink()
+}
+
+func (a *App) stopIonLink() {
+	a.mu.Lock()
+	proc := a.proc
+	a.proc = nil
+	a.mu.Unlock()
+	if proc != nil {
+		_ = proc.Stop()
+	}
 }
 
 func (a *App) pump(sess *session.Session) {
@@ -306,8 +498,7 @@ func (a *App) handleSessionEvent(ev session.Event) {
 		if who == "" {
 			who = a.cfg.MyCallsign
 		}
-		a.transcript.Append(transcriptMessageHTML(ts, who, ev.Text))
-		a.transcript.MoveCursor(qt.QTextCursor__End)
+		a.appendHTML(transcriptMessageHTML(ts, who, ev.Text, a.cfg.MyCallsign))
 		a.typingLbl.SetText("")
 	case session.EventTyping:
 		call := ev.From
@@ -338,11 +529,11 @@ func (a *App) handleSessionEvent(ev session.Event) {
 			a.mu.Unlock()
 		}
 		if ev.Incoming {
-			a.transcript.Append(transcriptAttachmentHTML(ev.FileName, formatSize(ev.Total), ev.FileID))
+			a.appendHTML(transcriptAttachmentHTML(ev.FileName, formatSize(ev.Total), ev.FileID))
+			a.appendSystem("File received: " + ev.FileName)
 		} else {
 			a.appendSystem("Sent file " + ev.FileName + " (SHA-256 verified)")
 		}
-		a.transcript.MoveCursor(qt.QTextCursor__End)
 	case session.EventFileError:
 		a.progress.SetVisible(false)
 		a.appendSystem(ev.Text)
@@ -366,7 +557,10 @@ func (a *App) handleSessionEvent(ev session.Event) {
 }
 
 func (a *App) sendClicked() {
-	text := composeText(a.compose.Text())
+	if !a.cfg.CallsignReady() {
+		return
+	}
+	text := composeText(a.compose.ToPlainText())
 	if text == "" {
 		return
 	}
@@ -380,10 +574,13 @@ func (a *App) sendClicked() {
 		a.errorBox("Send", err.Error())
 		return
 	}
-	a.compose.SetText("")
+	a.compose.SetPlainText("")
 }
 
 func (a *App) attachClicked() {
+	if !a.cfg.CallsignReady() {
+		return
+	}
 	path := qt.QFileDialog_GetOpenFileName3(a.window.QWidget, "Attach File", a.cfg.DownloadsDir)
 	if path == "" {
 		return
@@ -396,27 +593,6 @@ func (a *App) attachClicked() {
 	}
 	if err := sess.SendFile(path); err != nil {
 		a.errorBox("Attach File", err.Error())
-	}
-}
-
-func (a *App) turnClicked() {
-	a.mu.Lock()
-	sess := a.sess
-	a.mu.Unlock()
-	if sess == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	snap := sess.Snapshot()
-	var err error
-	if snap.Role == tnc.RoleISS {
-		err = sess.Over(ctx)
-	} else {
-		err = sess.Break(ctx)
-	}
-	if err != nil {
-		a.errorBox("Turn", err.Error())
 	}
 }
 
@@ -464,52 +640,80 @@ func (a *App) openSettings() {
 		return
 	}
 	a.cfg = next
+	a.refreshGate()
 	a.status.ShowMessage("Settings saved")
 }
 
 func (a *App) applyTelemetry(t tnc.Telemetry) {
-	state := string(t.State)
-	if state == "" {
-		state = "DISC"
+	state := "Disconnected"
+	if t.State == tnc.StateCalling {
+		state = "Calling"
 	}
-	if t.Peer != "" && t.State == tnc.StateConnected {
-		state = "CONNECTED " + t.Peer
+	if t.State == tnc.StateConnected {
+		state = "Connected"
+		if t.Peer != "" {
+			state = "Connected to " + t.Peer
+		}
 	}
-	a.statusLbl.SetText("Status: " + state)
+	a.connLbl.SetText(state)
 	switch t.Role {
 	case tnc.RoleISS:
-		a.turnLbl.SetText("Turn: Your Turn (ISS)")
-		a.turnBtn.SetText("Over")
+		a.turnLbl.SetText("Turn: yours")
 	case tnc.RoleIRS:
-		a.turnLbl.SetText("Turn: Receiving (IRS)")
-		a.turnBtn.SetText("Break")
+		a.turnLbl.SetText("Turn: theirs")
 	default:
 		a.turnLbl.SetText("Turn: —")
-		a.turnBtn.SetText("Over / Break")
 	}
+	if t.HasBusy && t.Busy {
+		a.setBusyLight("busy")
+	} else {
+		a.setBusyLight("off")
+	}
+	a.setPTTLight(t.HasPTT && t.PTT)
 	if t.HasSNR {
 		a.snrLbl.SetText(fmt.Sprintf("SNR: %.1f dB", t.SNR))
 	} else {
 		a.snrLbl.SetText("SNR: —")
 	}
 	if t.HasGear {
-		a.gearLbl.SetText("Gear: " + tnc.GearLabel(t.Gear))
+		a.gearLbl.SetText("GEAR: " + tnc.GearLabel(t.Gear))
 	} else {
-		a.gearLbl.SetText("Gear: —")
+		a.gearLbl.SetText("GEAR: —")
+	}
+	if t.HasBuffer {
+		a.bufLbl.SetText(fmt.Sprintf("BUFFER: %d", t.Buffer))
+	} else {
+		a.bufLbl.SetText("BUFFER: —")
 	}
 }
 
 func (a *App) setSessionEnabled(on bool) {
-	a.compose.SetEnabled(on)
-	a.attachBtn.SetEnabled(on)
-	a.sendBtn.SetEnabled(on)
-	a.turnBtn.SetEnabled(on)
-	a.remoteCall.SetEnabled(!on)
+	ready := a.cfg.CallsignReady()
+	a.compose.SetEnabled(on && ready)
+	a.attachBtn.SetEnabled(on && ready)
+	a.sendBtn.SetEnabled(on && ready)
+	a.emojiBtn.SetEnabled(true)
+	a.remoteCall.SetEnabled(true)
+}
+
+func (a *App) atBottom() bool {
+	bar := a.transcript.VerticalScrollBar()
+	if bar == nil {
+		return true
+	}
+	return bar.Value() >= bar.Maximum()-8
+}
+
+func (a *App) appendHTML(htmlText string) {
+	stick := a.atBottom()
+	a.transcript.Append(htmlText)
+	if stick {
+		a.transcript.MoveCursor(qt.QTextCursor__End)
+	}
 }
 
 func (a *App) appendSystem(text string) {
-	a.transcript.Append(transcriptSystemHTML(text))
-	a.transcript.MoveCursor(qt.QTextCursor__End)
+	a.appendHTML(transcriptSystemHTML(text))
 }
 
 func (a *App) errorBox(title, text string) {

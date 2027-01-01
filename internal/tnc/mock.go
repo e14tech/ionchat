@@ -206,7 +206,7 @@ func (m *MockTNC) exec(line string) string {
 		m.st.call = strings.ToUpper(fields[1])
 		m.st.fab.mu.Unlock()
 		return "OK"
-	case "BW500", "BW2300", "COMP":
+	case "BW500", "BW2300", "COMP", "APPSIG":
 		return "OK"
 	case "LISTEN":
 		if len(fields) < 2 {
@@ -252,6 +252,14 @@ func (m *MockTNC) exec(line string) string {
 		return fmt.Sprintf("GEAR %d", m.st.gear)
 	case "SNR":
 		return fmt.Sprintf("SNR %.1f", m.st.snr)
+	case "PTT":
+		if len(fields) < 2 {
+			return "ERR PTT"
+		}
+		if strings.ToUpper(fields[1]) == "ON" {
+			return "PTT ON"
+		}
+		return "PTT OFF"
 	case "STATE":
 		snap := m.st.snapshot()
 		if snap.Role != RoleNone {

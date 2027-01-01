@@ -26,6 +26,7 @@ ionchat handshake after opening both ports:
 2. `MYCALL <call>`
 3. `BW2300` (or `BW500` if configured)
 4. `LISTEN ON`
+5. `APPSIG ON`
 
 An outgoing session sends `CONNECT <mycall> <dest>`. A bare destination
 callsign in the UI is expanded to that two-callsign form. `DISCONNECT`
@@ -39,23 +40,18 @@ IonLink is half-duplex. The calling station becomes ISS; the answering
 station becomes IRS. Only ISS host payload is sent on the air immediately.
 IRS host payload is queued until the token moves.
 
-ionchat exposes **Over** (ISS yields) and **Break** (IRS requests the
-turn). It sends `OVER` and `BREAK` on the command port when the TNC
-accepts those commands. IonLink v0.5 also:
-
-- sends OVER automatically when the ISS TX queue drains
-- sends BREAK automatically when IRS has queued data after decoding an ISS frame
-
-If the TNC replies `ERR UNKNOWN` to `OVER` or `BREAK`, ionchat treats that
-as success and relies on the modem's automatic token passing.
+Today's IonLink does not accept host `OVER` or `BREAK` commands. The modem
+passes the token automatically when the ISS TX queue drains or IRS has
+queued data. IonChat does not send those commands.
 
 Telemetry lines ionchat understands:
 
 ```
 CONNECTED <call>
 DISCONNECTED
+BUSY ON|OFF
 SNR <dB>
-GEAR <0..8>     Gear L is reported as 0
+GEAR <0..10|L>  Gear L may be reported as 0 or L
 BUFFER <n>
 PTT ON|OFF
 ISS

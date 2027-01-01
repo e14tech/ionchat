@@ -170,7 +170,36 @@ func (c *Client) handshake(ctx context.Context) error {
 	if err := c.commandOK(ctx, bw); err != nil {
 		return err
 	}
-	return c.commandOK(ctx, "LISTEN ON")
+	if err := c.commandOK(ctx, "LISTEN ON"); err != nil {
+		return err
+	}
+	if err := c.commandOK(ctx, "APPSIG ON"); err != nil {
+		return err
+	}
+	c.queryTelemetry(ctx)
+	return nil
+}
+
+func (c *Client) queryTelemetry(ctx context.Context) {
+	for _, q := range []string{"BUFFER", "GEAR", "SNR"} {
+		line, err := c.command(ctx, q)
+		if err != nil {
+			continue
+		}
+		if ev, ok := ParseLine(line); ok {
+			c.mu.Lock()
+			mergeTelemetry(&c.telem, ev.Telemetry)
+			c.mu.Unlock()
+		}
+	}
+}
+
+// SetListen turns inbound CONNECT acceptance on or off.
+func (c *Client) SetListen(ctx context.Context, on bool) error {
+	if on {
+		return c.commandOK(ctx, "LISTEN ON")
+	}
+	return c.commandOK(ctx, "LISTEN OFF")
 }
 
 // MyCall returns the local station callsign.
@@ -271,40 +300,16 @@ func (c *Client) DisconnectRF(ctx context.Context) error {
 	return c.commandOK(ctx, "DISCONNECT")
 }
 
-// Over yields the ISS turn. IonLink v0.5 also passes the token automatically
-// when the TX queue drains; unknown OVER commands are treated as success.
+// Over is a no-op on today's IonLink. OVER is not a host command; the modem
+// yields the turn when the TX queue drains.
 func (c *Client) Over(ctx context.Context) error {
-	err := c.turnCommand(ctx, "OVER")
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	if c.telem.State == StateConnected {
-		c.telem.Role = RoleIRS
-	}
-	c.mu.Unlock()
-	c.emit(Event{Kind: EventTelemetry, Line: "IRS", Telemetry: Telemetry{State: StateConnected, Role: RoleIRS}})
 	return nil
 }
 
-// Break requests the ISS turn from IRS. IonLink v0.5 also BREAKs automatically
-// when IRS has queued data; unknown BREAK commands are treated as success.
+// Break is a no-op on today's IonLink. BREAK is not a host command; queued
+// IRS payload is sent when the modem takes the turn.
 func (c *Client) Break(ctx context.Context) error {
-	return c.turnCommand(ctx, "BREAK")
-}
-
-func (c *Client) turnCommand(ctx context.Context, cmd string) error {
-	resp, err := c.command(ctx, cmd)
-	if err != nil {
-		return err
-	}
-	if resp == "OK" || strings.EqualFold(resp, cmd) {
-		return nil
-	}
-	if strings.HasPrefix(strings.ToUpper(resp), "ERR UNKNOWN") {
-		return nil
-	}
-	return fmt.Errorf("ionlink %s: unexpected reply %q", cmd, resp)
+	return nil
 }
 
 // Write sends payload bytes on the data port.
@@ -442,9 +447,9 @@ func (c *Client) command(ctx context.Context, line string) (string, error) {
 				return "", res.err
 			}
 			upper := strings.ToUpper(res.line)
-			if upper == "OK" || strings.HasPrefix(upper, "VERSION ") || strings.HasPrefix(upper, "ERR ") || strings.HasPrefix(upper, "GEAR ") || strings.HasPrefix(upper, "SNR ") || strings.HasPrefix(upper, "BUFFER ") || strings.HasPrefix(upper, "STATE ") {
+			if isCommandReply(upper) {
 				c.clearPending(ch)
-				if strings.HasPrefix(upper, "ERR ") && line != "OVER" && line != "BREAK" {
+				if strings.HasPrefix(upper, "ERR ") {
 					return "", fmt.Errorf("ionlink %s: %s", line, res.line)
 				}
 				return res.line, nil
@@ -461,6 +466,17 @@ func (c *Client) command(ctx context.Context, line string) (string, error) {
 			return "", ErrClosed
 		}
 	}
+}
+
+func isCommandReply(upper string) bool {
+	return upper == "OK" ||
+		strings.HasPrefix(upper, "VERSION ") ||
+		strings.HasPrefix(upper, "ERR ") ||
+		strings.HasPrefix(upper, "GEAR ") ||
+		strings.HasPrefix(upper, "SNR ") ||
+		strings.HasPrefix(upper, "BUFFER ") ||
+		strings.HasPrefix(upper, "STATE ") ||
+		strings.HasPrefix(upper, "PTT ")
 }
 
 func (c *Client) readerDoneLocked() <-chan struct{} {
@@ -510,6 +526,14 @@ func (c *Client) handleLine(line string) {
 	case upper == "OK" || strings.HasPrefix(upper, "VERSION ") || strings.HasPrefix(upper, "ERR "):
 		c.deliverReply(line)
 		return
+	}
+	if isCommandReply(upper) {
+		c.mu.Lock()
+		pending := c.pending != nil
+		c.mu.Unlock()
+		if pending {
+			c.deliverReply(line)
+		}
 	}
 
 	ev, ok := ParseLine(line)

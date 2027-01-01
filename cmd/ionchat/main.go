@@ -20,6 +20,7 @@ func main() {
 	qt.QCoreApplication_SetOrganizationName("e14tech")
 	qt.QCoreApplication_SetApplicationName("ionchat")
 	qt.NewQApplication(os.Args)
+	qt.QApplication_SetFont(qt.NewQFont3([]string{"DejaVu Sans", "Symbola", "Emoji One", "Noto Color Emoji"}))
 
 	app, err := ui.New()
 	if err != nil {
@@ -27,6 +28,15 @@ func main() {
 		os.Exit(1)
 	}
 	app.Show()
+
+	if dir := screenshotDir(os.Args[1:]); dir != "" {
+		if err := app.SaveScreenshots(dir); err != nil {
+			fmt.Fprintf(os.Stderr, "ionchat screenshot: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	qt.QApplication_Exec()
 }
 
@@ -37,4 +47,16 @@ func wantsVersion(args []string) bool {
 		}
 	}
 	return false
+}
+
+func screenshotDir(args []string) string {
+	for i, arg := range args {
+		if arg == "--screenshot-dir" && i+1 < len(args) {
+			return args[i+1]
+		}
+		if len(arg) > 17 && arg[:17] == "--screenshot-dir=" {
+			return arg[17:]
+		}
+	}
+	return ""
 }

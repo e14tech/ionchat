@@ -66,6 +66,13 @@ func (m *MemLink) DisconnectRF(ctx context.Context) error {
 	return m.st.disconnect()
 }
 
+func (m *MemLink) SetListen(ctx context.Context, on bool) error {
+	m.st.fab.mu.Lock()
+	m.st.listen = on
+	m.st.fab.mu.Unlock()
+	return nil
+}
+
 func (m *MemLink) Over(ctx context.Context) error {
 	return m.st.over()
 }

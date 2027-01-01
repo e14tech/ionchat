@@ -5,6 +5,31 @@ import (
 	"strings"
 )
 
+// ParseGear parses an IonLink GEAR token. Today's TNC reports an integer
+// (Gear L is 0, range 0..8). A pending change reports "L" for gear 0 and
+// integer codes 0..10, with code 4 reserved. Both forms are accepted.
+func ParseGear(token string) (int, bool) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return 0, false
+	}
+	if strings.EqualFold(token, "L") {
+		return 0, true
+	}
+	n := 0
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+		if n > 10 {
+			return 0, false
+		}
+	}
+	return n, true
+}
+
 // ParseLine classifies an asynchronous IonLink command-port status line.
 func ParseLine(line string) (Event, bool) {
 	line = strings.TrimSpace(line)
@@ -45,8 +70,8 @@ func ParseLine(line string) (Event, bool) {
 		if len(fields) < 2 {
 			return Event{}, false
 		}
-		n, err := strconv.Atoi(fields[1])
-		if err != nil || n < 0 || n > 8 {
+		n, ok := ParseGear(fields[1])
+		if !ok {
 			return Event{}, false
 		}
 		ev.Telemetry.HasGear = true
@@ -69,6 +94,13 @@ func ParseLine(line string) (Event, bool) {
 		}
 		ev.Telemetry.HasPTT = true
 		ev.Telemetry.PTT = strings.EqualFold(fields[1], "ON")
+		return ev, true
+	case "BUSY":
+		if len(fields) < 2 {
+			return Event{}, false
+		}
+		ev.Telemetry.HasBusy = true
+		ev.Telemetry.Busy = strings.EqualFold(fields[1], "ON")
 		return ev, true
 	case "ISS":
 		ev.Telemetry.Role = RoleISS
@@ -130,5 +162,9 @@ func mergeTelemetry(dst *Telemetry, src Telemetry) {
 	if src.HasBuffer {
 		dst.HasBuffer = true
 		dst.Buffer = src.Buffer
+	}
+	if src.HasBusy {
+		dst.HasBusy = true
+		dst.Busy = src.Busy
 	}
 }

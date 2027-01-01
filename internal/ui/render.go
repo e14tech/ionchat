@@ -9,18 +9,32 @@ import (
 	"github.com/e14tech/ionchat/internal/proto"
 )
 
+const (
+	colorMe   = "#1a5fb4"
+	colorThem = "#c64600"
+)
+
 // transcriptMessageHTML renders one chat line as rich text. User content is
 // HTML-escaped without altering Unicode or emoji code points.
-func transcriptMessageHTML(ts, who, text string) string {
-	return fmt.Sprintf("<p><span style='color:#666'>[%s]</span> <b>%s:</b> %s</p>",
-		html.EscapeString(proto.SanitizeUTF8(ts)),
+func transcriptMessageHTML(ts, who, text, myCall string) string {
+	color := colorThem
+	if myCall != "" && strings.EqualFold(who, myCall) {
+		color = colorMe
+	}
+	body := html.EscapeString(proto.SanitizeUTF8(text))
+	body = strings.ReplaceAll(body, "\n", "<br>")
+	return fmt.Sprintf(
+		"<p style='margin:6px 0;'><b style='color:%s'>%s</b> "+
+			"<span style='color:#888; font-size:11px;'>%s</span><br>%s</p>",
+		color,
 		html.EscapeString(proto.SanitizeUTF8(who)),
-		html.EscapeString(proto.SanitizeUTF8(text)))
+		html.EscapeString(proto.SanitizeUTF8(ts)),
+		body)
 }
 
 // transcriptSystemHTML renders a system or RF event line.
 func transcriptSystemHTML(text string) string {
-	return "<p style='color:#555'><i>" + html.EscapeString(proto.SanitizeUTF8(text)) + "</i></p>"
+	return "<p style='color:#777; margin:4px 0;'><i>" + html.EscapeString(proto.SanitizeUTF8(text)) + "</i></p>"
 }
 
 // transcriptAttachmentHTML renders an incoming file card. The filename may
