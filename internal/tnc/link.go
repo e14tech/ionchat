@@ -64,6 +64,7 @@ const (
 type Link interface {
 	io.ReadWriteCloser
 	MyCall() string
+	SetMyCall(ctx context.Context, call string) error
 	ConnectRF(ctx context.Context, dest string) error
 	DisconnectRF(ctx context.Context) error
 	SetListen(ctx context.Context, on bool) error

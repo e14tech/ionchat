@@ -13,7 +13,9 @@ import (
 
 // PrepareScreenshot fills the main window with sample traffic for docs.
 func (a *App) PrepareScreenshot() {
-	a.cfg.MyCallsign = "KE0CPH"
+	cfg := a.currentConfig()
+	cfg.MyCallsign = "KE0CPH"
+	a.storeConfig(cfg)
 	a.refreshGate()
 	a.remoteCall.SetText("W1AW")
 	a.applyTelemetry(tnc.Telemetry{
@@ -49,7 +51,7 @@ func (a *App) SaveScreenshots(dir string) error {
 		return err
 	}
 
-	dlg := newSettingsDialog(a.window.QWidget, a.cfg)
+	dlg := newSettingsDialog(a.window.QWidget, a.currentConfig())
 	a.settings = dlg
 	dlg.showTab(2) // Rig control
 	settle()

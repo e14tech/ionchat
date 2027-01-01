@@ -187,6 +187,10 @@ func StartIonLink(ctx context.Context, opt LaunchOptions) (*Process, error) {
 		if PortInUse(DefaultHost, opt.Port) {
 			return p, nil
 		}
+		var done <-chan struct{}
+		if ctx != nil {
+			done = ctx.Done()
+		}
 		select {
 		case <-p.done:
 			p.mu.Lock()
@@ -203,15 +207,10 @@ func StartIonLink(ctx context.Context, opt LaunchOptions) (*Process, error) {
 				return nil, fmt.Errorf("IonLink exited: %w", err)
 			}
 			return nil, fmt.Errorf("IonLink exited before the TNC port opened")
+		case <-done:
+			_ = p.Stop()
+			return nil, ctx.Err()
 		case <-time.After(50 * time.Millisecond):
-		}
-		if ctx != nil {
-			select {
-			case <-ctx.Done():
-				_ = p.Stop()
-				return nil, ctx.Err()
-			default:
-			}
 		}
 	}
 	msg := strings.TrimSpace(stderr.String())
@@ -231,8 +230,12 @@ func looksInUse(msg string) bool {
 		strings.Contains(lower, "only one usage of each socket address")
 }
 
+// ionLinkStopWait is how long IonChat waits after SIGTERM so IonLink can
+// send its final station ID. Tests may shorten this.
+var ionLinkStopWait = 30 * time.Second
+
 // Stop asks IonLink to shut down cleanly, then kills the process group
-// if it is still running.
+// if it is still running after the station-ID wait.
 func (p *Process) Stop() error {
 	if p == nil || p.cmd == nil || p.cmd.Process == nil {
 		return nil
@@ -247,7 +250,7 @@ func (p *Process) Stop() error {
 	select {
 	case <-p.done:
 		return nil
-	case <-time.After(3 * time.Second):
+	case <-time.After(ionLinkStopWait):
 		killProcess(p.cmd)
 		select {
 		case <-p.done:

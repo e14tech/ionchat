@@ -95,6 +95,13 @@ func TestTCPMockAndClient(t *testing.T) {
 	}
 	defer cb.Close()
 
+	if err := ca.SetMyCall(ctx, "KE0AAC"); err != nil {
+		t.Fatal(err)
+	}
+	if ca.MyCall() != "KE0AAC" {
+		t.Fatalf("mycall %q", ca.MyCall())
+	}
+
 	if err := ca.ConnectRF(ctx, "KE0BBB"); err != nil {
 		t.Fatal(err)
 	}

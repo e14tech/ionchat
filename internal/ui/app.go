@@ -36,8 +36,6 @@ QPushButton#listenBtn:checked { background: #f0c14b; border-color: #c9a227; }
 
 // App is the main chat window.
 type App struct {
-	cfg config.Config
-
 	window *qt.QMainWindow
 	status *qt.QStatusBar
 
@@ -65,12 +63,31 @@ type App struct {
 	compose   *qt.QPlainTextEdit
 	sendBtn   *qt.QPushButton
 
-	mu       sync.Mutex
-	link     tnc.Link
-	sess     *session.Session
-	proc     *tnc.Process
-	files    map[string]string
-	settings *settingsDialog
+	mu          sync.Mutex
+	startMu     sync.Mutex
+	cfg         config.Config
+	link        tnc.Link
+	sess        *session.Session
+	proc        *tnc.Process
+	starting    bool
+	closed      bool
+	startCancel context.CancelFunc
+	files       map[string]string
+	settings    *settingsDialog
+}
+
+var errAppClosed = errors.New("ionchat: shutting down")
+
+func (a *App) currentConfig() config.Config {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg
+}
+
+func (a *App) storeConfig(cfg config.Config) {
+	a.mu.Lock()
+	a.cfg = cfg.Normalize()
+	a.mu.Unlock()
 }
 
 // New loads configuration and builds the main window.
@@ -79,7 +96,8 @@ func New() (*App, error) {
 	if err != nil {
 		cfg = config.Default()
 	}
-	a := &App{cfg: cfg.Normalize(), files: make(map[string]string)}
+	a := &App{files: make(map[string]string)}
+	a.storeConfig(cfg)
 	a.build()
 	a.refreshGate()
 	return a, nil
@@ -194,7 +212,7 @@ func (a *App) build() {
 		a.mu.Lock()
 		sess := a.sess
 		a.mu.Unlock()
-		if sess != nil {
+		if sess != nil && a.currentConfig().CallsignReady() {
 			_ = sess.SetTyping(composeText(a.compose.ToPlainText()) != "")
 		}
 	})
@@ -267,7 +285,7 @@ func (a *App) buildMenus() {
 }
 
 func (a *App) refreshGate() {
-	ready := a.cfg.CallsignReady()
+	ready := a.currentConfig().CallsignReady()
 	a.hintLbl.SetVisible(!ready)
 	a.connectBtn.SetEnabled(ready)
 	a.listenBtn.SetEnabled(ready)
@@ -278,7 +296,7 @@ func (a *App) refreshGate() {
 }
 
 func (a *App) connectClicked() {
-	if !a.cfg.CallsignReady() {
+	if !a.currentConfig().CallsignReady() {
 		a.errorBox("Connect", config.CallsignHint)
 		a.openSettings()
 		return
@@ -294,7 +312,7 @@ func (a *App) connectClicked() {
 }
 
 func (a *App) listenClicked() {
-	if !a.cfg.CallsignReady() {
+	if !a.currentConfig().CallsignReady() {
 		a.listenBtn.SetChecked(false)
 		a.errorBox("Listen", config.CallsignHint)
 		return
@@ -366,32 +384,55 @@ func (a *App) connectRF(dest string) {
 }
 
 func (a *App) ensureTNC() error {
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+
 	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return errAppClosed
+	}
 	if a.link != nil {
 		a.mu.Unlock()
 		return nil
 	}
 	cfg := a.cfg
+	ctx, cancel := context.WithCancel(context.Background())
+	a.startCancel = cancel
+	a.starting = true
 	a.mu.Unlock()
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		a.starting = false
+		a.startCancel = nil
+		a.mu.Unlock()
+	}()
 
 	if cfg.LaunchIonLink {
 		if tnc.PortInUse(cfg.Host, cfg.ControlPort) {
 			return tnc.ErrInUse
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		proc, err := tnc.StartIonLink(ctx, cfg.LaunchOptions())
-		cancel()
+		startCtx, startCancel := context.WithTimeout(ctx, 10*time.Second)
+		proc, err := tnc.StartIonLink(startCtx, cfg.LaunchOptions())
+		startCancel()
 		if err != nil {
 			return err
 		}
 		a.mu.Lock()
-		a.proc = proc
+		closed := a.closed
+		if !closed {
+			a.proc = proc
+		}
 		a.mu.Unlock()
+		if closed {
+			_ = proc.Stop()
+			return errAppClosed
+		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	link, err := tnc.Dial(ctx, tnc.Options{
+	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
+	link, err := tnc.Dial(dialCtx, tnc.Options{
 		Host:        cfg.Host,
 		ControlPort: cfg.ControlPort,
 		DataPort:    cfg.DataPort,
@@ -399,8 +440,12 @@ func (a *App) ensureTNC() error {
 		Bandwidth:   cfg.Bandwidth,
 		Reconnect:   true,
 	})
+	dialCancel()
 	if err != nil {
 		a.stopIonLink()
+		if a.isClosed() {
+			return errAppClosed
+		}
 		if tnc.PortInUse(cfg.Host, cfg.ControlPort) && cfg.LaunchIonLink {
 			return tnc.ErrInUse
 		}
@@ -412,19 +457,37 @@ func (a *App) ensureTNC() error {
 		DownloadsDir: cfg.DownloadsDir,
 		Keepalive:    time.Duration(cfg.KeepaliveSeconds) * time.Second,
 	})
+	if !cfg.CallsignReady() {
+		sess.SetTXEnabled(false)
+	}
 	sess.Start()
 	go a.pump(sess)
 
 	a.mu.Lock()
-	a.link = link
-	a.sess = sess
+	closed := a.closed
+	if !closed {
+		a.link = link
+		a.sess = sess
+	}
 	a.mu.Unlock()
+	if closed {
+		sess.SetTXEnabled(false)
+		sess.Close()
+		a.stopIonLink()
+		return errAppClosed
+	}
 	mainthread.Start(func() {
 		a.disconnectBtn.SetEnabled(true)
 		a.setSessionEnabled(true)
 		a.applyTelemetry(link.Snapshot())
 	})
 	return nil
+}
+
+func (a *App) isClosed() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.closed
 }
 
 func (a *App) showTNCError(err error) {
@@ -453,17 +516,31 @@ func (a *App) disconnectClicked() {
 
 func (a *App) shutdown() {
 	a.mu.Lock()
+	a.closed = true
+	cancelStart := a.startCancel
 	sess := a.sess
 	link := a.link
 	a.sess = nil
 	a.link = nil
 	a.mu.Unlock()
+	if cancelStart != nil {
+		cancelStart()
+	}
+	a.startMu.Lock()
+	a.startMu.Unlock()
+
+	if a.status != nil {
+		a.status.ShowMessage("Sending station ID…")
+	}
 	if sess != nil {
-		if link != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = link.DisconnectRF(ctx)
-			cancel()
-		}
+		sess.SetTXEnabled(false)
+	}
+	if link != nil && link.Snapshot().State == tnc.StateConnected {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = link.DisconnectRF(ctx)
+		cancel()
+	}
+	if sess != nil {
 		sess.Close()
 	} else if link != nil {
 		_ = link.Close()
@@ -495,10 +572,11 @@ func (a *App) handleSessionEvent(ev session.Event) {
 	case session.EventText:
 		ts := time.UnixMilli(ev.UnixMilli).Local().Format("15:04:05")
 		who := ev.From
+		myCall := a.currentConfig().MyCallsign
 		if who == "" {
-			who = a.cfg.MyCallsign
+			who = myCall
 		}
-		a.appendHTML(transcriptMessageHTML(ts, who, ev.Text, a.cfg.MyCallsign))
+		a.appendHTML(transcriptMessageHTML(ts, who, ev.Text, myCall))
 		a.typingLbl.SetText("")
 	case session.EventTyping:
 		call := ev.From
@@ -557,7 +635,7 @@ func (a *App) handleSessionEvent(ev session.Event) {
 }
 
 func (a *App) sendClicked() {
-	if !a.cfg.CallsignReady() {
+	if !a.currentConfig().CallsignReady() {
 		return
 	}
 	text := composeText(a.compose.ToPlainText())
@@ -578,10 +656,10 @@ func (a *App) sendClicked() {
 }
 
 func (a *App) attachClicked() {
-	if !a.cfg.CallsignReady() {
+	if !a.currentConfig().CallsignReady() {
 		return
 	}
-	path := qt.QFileDialog_GetOpenFileName3(a.window.QWidget, "Attach File", a.cfg.DownloadsDir)
+	path := qt.QFileDialog_GetOpenFileName3(a.window.QWidget, "Attach File", a.currentConfig().DownloadsDir)
 	if path == "" {
 		return
 	}
@@ -615,7 +693,7 @@ func (a *App) onAnchor(u *qt.QUrl) {
 	case "open":
 		qt.QDesktopServices_OpenUrl(qt.NewQUrl3(fileURL(path)))
 	case "save":
-		dest := qt.QFileDialog_GetSaveFileName3(a.window.QWidget, "Save Attachment", filepath.Join(a.cfg.DownloadsDir, filepath.Base(path)))
+		dest := qt.QFileDialog_GetSaveFileName3(a.window.QWidget, "Save Attachment", filepath.Join(a.currentConfig().DownloadsDir, filepath.Base(path)))
 		if dest == "" {
 			return
 		}
@@ -626,7 +704,8 @@ func (a *App) onAnchor(u *qt.QUrl) {
 }
 
 func (a *App) openSettings() {
-	dlg := newSettingsDialog(a.window.QWidget, a.cfg)
+	prev := a.currentConfig()
+	dlg := newSettingsDialog(a.window.QWidget, prev)
 	if !dlg.exec() {
 		return
 	}
@@ -639,9 +718,113 @@ func (a *App) openSettings() {
 		a.errorBox("Settings", err.Error())
 		return
 	}
-	a.cfg = next
+	a.storeConfig(next)
 	a.refreshGate()
 	a.status.ShowMessage("Settings saved")
+	go a.applyLiveSettings(prev, next)
+}
+
+func (a *App) applyLiveSettings(prev, next config.Config) {
+	a.mu.Lock()
+	sess := a.sess
+	link := a.link
+	running := a.link != nil || a.proc != nil || a.starting
+	a.mu.Unlock()
+
+	if sess != nil {
+		sess.SetKeepalive(time.Duration(next.KeepaliveSeconds) * time.Second)
+		if next.CallsignReady() {
+			sess.SetMyCall(next.MyCallsign)
+		}
+	}
+
+	switch classifySettings(prev, next, running) {
+	case settingsHaltTX:
+		if sess != nil {
+			sess.SetTXEnabled(false)
+			_ = sess.SetTyping(false)
+		}
+		a.stopRunningTNC()
+		mainthread.Start(func() {
+			a.listenBtn.SetChecked(false)
+			a.disconnectBtn.SetEnabled(false)
+			a.setSessionEnabled(false)
+			a.applyTelemetry(tnc.Telemetry{State: tnc.StateDisc})
+			a.status.ShowMessage(config.CallsignHint)
+			a.appendSystem("Callsign cleared; transmit stopped")
+		})
+	case settingsRestart:
+		a.stopRunningTNC()
+		if next.CallsignReady() {
+			if err := a.ensureTNC(); err != nil {
+				mainthread.Start(func() { a.showTNCError(err) })
+				return
+			}
+		}
+		mainthread.Start(func() {
+			a.status.ShowMessage("IonLink restarted for the new settings")
+		})
+	case settingsSetCall:
+		if link != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := link.SetMyCall(ctx, next.MyCallsign)
+			cancel()
+			if err != nil {
+				mainthread.Start(func() {
+					a.errorBox("Settings", err.Error())
+					a.status.ShowMessage("Could not update IonLink callsign")
+				})
+				return
+			}
+		}
+		mainthread.Start(func() {
+			a.status.ShowMessage("Callsign updated")
+		})
+	}
+}
+
+func (a *App) stopRunningTNC() {
+	a.mu.Lock()
+	cancelStart := a.startCancel
+	sess := a.sess
+	link := a.link
+	a.sess = nil
+	a.link = nil
+	a.mu.Unlock()
+	if cancelStart != nil {
+		cancelStart()
+	}
+	a.startMu.Lock()
+	a.startMu.Unlock()
+	a.mu.Lock()
+	if sess == nil {
+		sess = a.sess
+	}
+	if link == nil {
+		link = a.link
+	}
+	a.sess = nil
+	a.link = nil
+	a.mu.Unlock()
+	if sess != nil {
+		sess.SetTXEnabled(false)
+	}
+	if link != nil && link.Snapshot().State == tnc.StateConnected {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = link.DisconnectRF(ctx)
+		cancel()
+	}
+	if sess != nil {
+		sess.Close()
+	} else if link != nil {
+		_ = link.Close()
+	}
+	if a.status != nil {
+		mainthread.Start(func() {
+			a.status.ShowMessage("Sending station ID…")
+		})
+	}
+	a.stopIonLink()
 }
 
 func (a *App) applyTelemetry(t tnc.Telemetry) {
@@ -688,7 +871,7 @@ func (a *App) applyTelemetry(t tnc.Telemetry) {
 }
 
 func (a *App) setSessionEnabled(on bool) {
-	ready := a.cfg.CallsignReady()
+	ready := a.currentConfig().CallsignReady()
 	a.compose.SetEnabled(on && ready)
 	a.attachBtn.SetEnabled(on && ready)
 	a.sendBtn.SetEnabled(on && ready)

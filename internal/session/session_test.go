@@ -316,6 +316,45 @@ func waitFileDone(t *testing.T, s *Session) Event {
 	return Event{}
 }
 
+func TestHaltTXStopsTypingKeepaliveAndReplies(t *testing.T) {
+	_, linkA, linkB := tnc.NewFabric("KE0AAA", "KE0BBB")
+	a := New(Options{Link: linkA, MyCall: "KE0AAA", DownloadsDir: t.TempDir(), Keepalive: 20 * time.Millisecond, TypingInterval: 10 * time.Millisecond})
+	b := New(Options{Link: linkB, MyCall: "KE0BBB", DownloadsDir: t.TempDir(), Keepalive: time.Hour})
+	a.Start()
+	b.Start()
+	defer a.Close()
+	defer b.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := linkA.ConnectRF(ctx, "KE0BBB"); err != nil {
+		t.Fatal(err)
+	}
+	waitTelemetry(t, a, tnc.RoleISS)
+	waitTelemetry(t, b, tnc.RoleIRS)
+
+	a.SetTXEnabled(false)
+	if err := a.SetTyping(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SendText("should not go out"); err == nil {
+		t.Fatal("halted session must reject SendText")
+	}
+	time.Sleep(80 * time.Millisecond)
+
+	deadline := time.Now().Add(150 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		select {
+		case ev := <-b.Events():
+			if ev.Kind == EventTyping || ev.Kind == EventText {
+				t.Fatalf("halted TX still sent %s", ev.Kind)
+			}
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
 func waitTelemetry(t *testing.T, s *Session, role tnc.Role) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

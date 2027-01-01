@@ -249,10 +249,13 @@ func (c Config) Validate() error {
 }
 
 // CallsignReady reports whether a valid station callsign is set.
-// IonChat must never transmit without one.
+// IonChat must never transmit without one. NOCALL is treated as unset.
 func (c Config) CallsignReady() bool {
 	c = c.Normalize()
-	return c.MyCallsign != "" && ValidCallsign(c.MyCallsign)
+	if c.MyCallsign == "" || strings.EqualFold(c.MyCallsign, "NOCALL") {
+		return false
+	}
+	return ValidCallsign(c.MyCallsign)
 }
 
 // LaunchOptions returns the IonLink CLI settings for this config.

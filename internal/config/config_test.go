@@ -70,6 +70,11 @@ func TestCallsignRequiredGate(t *testing.T) {
 	if !ok.Normalize().CallsignReady() {
 		t.Fatal("valid callsign should be ready")
 	}
+	nocall := Default()
+	nocall.MyCallsign = "nocall"
+	if nocall.CallsignReady() {
+		t.Fatal("NOCALL must not be ready")
+	}
 }
 
 func TestLaunchFlagsFromSettings(t *testing.T) {

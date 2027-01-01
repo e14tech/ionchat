@@ -47,14 +47,15 @@ type Options struct {
 type Client struct {
 	opts Options
 
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	cmd     net.Conn
-	data    net.Conn
-	closed  bool
-	pending chan cmdResult
-	calling bool
-	myCall  string
+	mu         sync.Mutex
+	writeMu    sync.Mutex
+	cmd        net.Conn
+	data       net.Conn
+	closed     bool
+	pending    chan cmdResult
+	pendingCmd string
+	calling    bool
+	myCall     string
 
 	telem Telemetry
 
@@ -207,6 +208,21 @@ func (c *Client) MyCall() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.myCall
+}
+
+// SetMyCall sends MYCALL and stores the new local callsign.
+func (c *Client) SetMyCall(ctx context.Context, call string) error {
+	call = strings.ToUpper(strings.TrimSpace(call))
+	if call == "" {
+		return fmt.Errorf("tnc: MYCALL is required")
+	}
+	if err := c.commandOK(ctx, "MYCALL "+call); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.myCall = call
+	c.mu.Unlock()
+	return nil
 }
 
 // Version queries VERSION.
@@ -374,6 +390,7 @@ func (c *Client) Close() error {
 	data := c.data
 	pending := c.pending
 	c.pending = nil
+	c.pendingCmd = ""
 	c.mu.Unlock()
 
 	if pending != nil {
@@ -419,6 +436,7 @@ func (c *Client) command(ctx context.Context, line string) (string, error) {
 	}
 	ch := make(chan cmdResult, 1)
 	c.pending = ch
+	c.pendingCmd = commandVerb(line)
 	cmd := c.cmd
 	timeout := c.opts.CommandTimeout
 	c.mu.Unlock()
@@ -446,15 +464,12 @@ func (c *Client) command(ctx context.Context, line string) (string, error) {
 				c.clearPending(ch)
 				return "", res.err
 			}
+			c.clearPending(ch)
 			upper := strings.ToUpper(res.line)
-			if isCommandReply(upper) {
-				c.clearPending(ch)
-				if strings.HasPrefix(upper, "ERR ") {
-					return "", fmt.Errorf("ionlink %s: %s", line, res.line)
-				}
-				return res.line, nil
+			if strings.HasPrefix(upper, "ERR ") {
+				return "", fmt.Errorf("ionlink %s: %s", line, res.line)
 			}
-			// Ignore unrelated query-style lines while waiting.
+			return res.line, nil
 		case <-ctx.Done():
 			c.clearPending(ch)
 			return "", ctx.Err()
@@ -468,15 +483,44 @@ func (c *Client) command(ctx context.Context, line string) (string, error) {
 	}
 }
 
-func isCommandReply(upper string) bool {
-	return upper == "OK" ||
-		strings.HasPrefix(upper, "VERSION ") ||
-		strings.HasPrefix(upper, "ERR ") ||
-		strings.HasPrefix(upper, "GEAR ") ||
-		strings.HasPrefix(upper, "SNR ") ||
-		strings.HasPrefix(upper, "BUFFER ") ||
-		strings.HasPrefix(upper, "STATE ") ||
-		strings.HasPrefix(upper, "PTT ")
+func commandVerb(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.ToUpper(fields[0])
+}
+
+// replyMatchesCommand reports whether line is the reply to the in-flight
+// command. Unsolicited PTT, GEAR, SNR, BUFFER, and other status lines are
+// never treated as a reply unless that query is the command that was sent.
+func replyMatchesCommand(cmd, line string) bool {
+	cmd = commandVerb(cmd)
+	upper := strings.ToUpper(strings.TrimSpace(line))
+	if cmd == "" || upper == "" {
+		return false
+	}
+	if upper == "OK" || strings.HasPrefix(upper, "ERR ") {
+		return true
+	}
+	switch cmd {
+	case "VERSION":
+		return strings.HasPrefix(upper, "VERSION ")
+	case "GEAR":
+		return strings.HasPrefix(upper, "GEAR ")
+	case "SNR":
+		return strings.HasPrefix(upper, "SNR ") || strings.HasPrefix(upper, "SN ")
+	case "BUFFER":
+		return strings.HasPrefix(upper, "BUFFER ")
+	case "PTT":
+		return strings.HasPrefix(upper, "PTT ")
+	case "PTTMODE":
+		return strings.HasPrefix(upper, "PTTMODE")
+	case "STATE":
+		return strings.HasPrefix(upper, "STATE ")
+	default:
+		return false
+	}
 }
 
 func (c *Client) readerDoneLocked() <-chan struct{} {
@@ -489,6 +533,7 @@ func (c *Client) clearPending(ch chan cmdResult) {
 	c.mu.Lock()
 	if c.pending == ch {
 		c.pending = nil
+		c.pendingCmd = ""
 	}
 	c.mu.Unlock()
 }
@@ -521,18 +566,15 @@ func (c *Client) readLoop() {
 }
 
 func (c *Client) handleLine(line string) {
-	upper := strings.ToUpper(line)
-	switch {
-	case upper == "OK" || strings.HasPrefix(upper, "VERSION ") || strings.HasPrefix(upper, "ERR "):
+	c.mu.Lock()
+	pendingCmd := c.pendingCmd
+	pending := c.pending != nil
+	c.mu.Unlock()
+	if pending && replyMatchesCommand(pendingCmd, line) {
 		c.deliverReply(line)
-		return
-	}
-	if isCommandReply(upper) {
-		c.mu.Lock()
-		pending := c.pending != nil
-		c.mu.Unlock()
-		if pending {
-			c.deliverReply(line)
+		upper := strings.ToUpper(line)
+		if upper == "OK" || strings.HasPrefix(upper, "VERSION ") || strings.HasPrefix(upper, "ERR ") {
+			return
 		}
 	}
 
@@ -598,6 +640,7 @@ func (c *Client) failPending(err error) {
 	c.mu.Lock()
 	ch := c.pending
 	c.pending = nil
+	c.pendingCmd = ""
 	c.mu.Unlock()
 	if ch != nil {
 		select {

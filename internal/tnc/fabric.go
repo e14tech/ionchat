@@ -58,6 +58,17 @@ type MemLink struct {
 
 func (m *MemLink) MyCall() string { return m.st.call }
 
+func (m *MemLink) SetMyCall(ctx context.Context, call string) error {
+	call = strings.ToUpper(strings.TrimSpace(call))
+	if call == "" {
+		return fmt.Errorf("tnc: MYCALL is required")
+	}
+	m.st.fab.mu.Lock()
+	m.st.call = call
+	m.st.fab.mu.Unlock()
+	return nil
+}
+
 func (m *MemLink) ConnectRF(ctx context.Context, dest string) error {
 	return m.st.connect(ctx, dest)
 }
