@@ -62,6 +62,13 @@ func startMockTNC(st *station) (*MockTNC, error) {
 	return m, nil
 }
 
+// Listening reports whether the mock currently accepts inbound CONNECT.
+func (m *MockTNC) Listening() bool {
+	m.st.fab.mu.Lock()
+	defer m.st.fab.mu.Unlock()
+	return m.st.listen
+}
+
 // CmdAddr is the mock command-port address.
 func (m *MockTNC) CmdAddr() string { return m.cmdLn.Addr().String() }
 

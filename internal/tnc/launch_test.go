@@ -1,6 +1,7 @@
 package tnc
 
 import (
+	"bufio"
 	"context"
 	"os"
 	"os/exec"
@@ -14,11 +15,21 @@ func TestProcessStopWaitsForSIGTERM(t *testing.T) {
 	ionLinkStopWait = 6 * time.Second
 	defer func() { ionLinkStopWait = old }()
 
-	cmd := exec.Command("sh", "-c", "trap 'sleep 4; exit 0' TERM; while true; do sleep 1; done")
+	cmd := exec.Command("sh", "-c", "trap 'sleep 4; exit 0' TERM; echo READY; while true; do sleep 1; done")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	applySysProcAttr(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	ready := bufio.NewScanner(stdout)
+	if !ready.Scan() || ready.Text() != "READY" {
+		_ = cmd.Process.Kill()
+		t.Fatalf("child did not report READY after installing the SIGTERM trap: %q", ready.Text())
+	}
+
 	p := &Process{cmd: cmd, done: make(chan struct{})}
 	go func() {
 		err := cmd.Wait()
@@ -45,7 +56,7 @@ func TestProcessStopWaitsForSIGTERM(t *testing.T) {
 func TestStartIonLinkHonorsCancel(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ionlink")
-	script := "#!/bin/sh\ntrap 'exit 0' TERM\nwhile true; do sleep 1; done\n"
+	script := "#!/bin/sh\ntrap 'exit 0' TERM\necho READY\nwhile true; do sleep 1; done\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +71,14 @@ func TestStartIonLinkHonorsCancel(t *testing.T) {
 		_, err := StartIonLink(ctx, LaunchOptions{Path: path, Call: "KE0AAA", Port: 59991})
 		done <- err
 	}()
-	time.Sleep(150 * time.Millisecond)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if processNamedRunning(path) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -70,4 +88,9 @@ func TestStartIonLinkHonorsCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelled start did not return")
 	}
+}
+
+func processNamedRunning(path string) bool {
+	cmd := exec.Command("pgrep", "-f", path)
+	return cmd.Run() == nil
 }

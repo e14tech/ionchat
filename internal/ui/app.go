@@ -65,13 +65,18 @@ type App struct {
 
 	mu          sync.Mutex
 	startMu     sync.Mutex
+	applyMu     sync.Mutex
 	cfg         config.Config
+	applied     config.Config
+	settingsGen uint64
 	link        tnc.Link
 	sess        *session.Session
 	proc        *tnc.Process
 	starting    bool
 	closed      bool
+	txBlocked   bool
 	startCancel context.CancelFunc
+	stopWait    chan struct{}
 	files       map[string]string
 	settings    *settingsDialog
 }
@@ -98,6 +103,9 @@ func New() (*App, error) {
 	}
 	a := &App{files: make(map[string]string)}
 	a.storeConfig(cfg)
+	a.mu.Lock()
+	a.applied = a.cfg
+	a.mu.Unlock()
 	a.build()
 	a.refreshGate()
 	return a, nil
@@ -212,7 +220,7 @@ func (a *App) build() {
 		a.mu.Lock()
 		sess := a.sess
 		a.mu.Unlock()
-		if sess != nil && a.currentConfig().CallsignReady() {
+		if sess != nil && a.txAllowed() {
 			_ = sess.SetTyping(composeText(a.compose.ToPlainText()) != "")
 		}
 	})
@@ -295,8 +303,16 @@ func (a *App) refreshGate() {
 	}
 }
 
+func (a *App) txAllowed() bool {
+	a.mu.Lock()
+	blocked := a.txBlocked
+	ready := a.cfg.CallsignReady()
+	a.mu.Unlock()
+	return ready && !blocked
+}
+
 func (a *App) connectClicked() {
-	if !a.currentConfig().CallsignReady() {
+	if !a.txAllowed() {
 		a.errorBox("Connect", config.CallsignHint)
 		a.openSettings()
 		return
@@ -312,12 +328,12 @@ func (a *App) connectClicked() {
 }
 
 func (a *App) listenClicked() {
-	if !a.currentConfig().CallsignReady() {
+	on := a.listenBtn.IsChecked()
+	if on && !a.txAllowed() {
 		a.listenBtn.SetChecked(false)
 		a.errorBox("Listen", config.CallsignHint)
 		return
 	}
-	on := a.listenBtn.IsChecked()
 	go func() {
 		if on {
 			if err := a.ensureTNC(); err != nil {
@@ -355,6 +371,13 @@ func (a *App) listenClicked() {
 }
 
 func (a *App) connectRF(dest string) {
+	if !a.txAllowed() {
+		mainthread.Start(func() {
+			a.refreshGate()
+			a.errorBox("Connect", config.CallsignHint)
+		})
+		return
+	}
 	if err := a.ensureTNC(); err != nil {
 		mainthread.Start(func() {
 			a.refreshGate()
@@ -397,6 +420,10 @@ func (a *App) ensureTNC() error {
 		return nil
 	}
 	cfg := a.cfg
+	if !cfg.CallsignReady() {
+		a.mu.Unlock()
+		return fmt.Errorf("%s", config.CallsignHint)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a.startCancel = cancel
 	a.starting = true
@@ -476,11 +503,45 @@ func (a *App) ensureTNC() error {
 		a.stopIonLink()
 		return errAppClosed
 	}
-	mainthread.Start(func() {
-		a.disconnectBtn.SetEnabled(true)
-		a.setSessionEnabled(true)
-		a.applyTelemetry(link.Snapshot())
-	})
+	if err := a.reconcileAfterStart(cfg); err != nil {
+		return err
+	}
+	if a.window != nil {
+		mainthread.Start(func() {
+			a.disconnectBtn.SetEnabled(true)
+			a.setSessionEnabled(true)
+			a.applyTelemetry(link.Snapshot())
+		})
+	}
+	return nil
+}
+
+// reconcileAfterStart applies a callsign or halt that arrived while IonLink
+// was starting, so MYCALL is not skipped just because the link was not up yet.
+func (a *App) reconcileAfterStart(started config.Config) error {
+	next := a.currentConfig()
+	if !next.CallsignReady() {
+		a.haltInvalidCallsign()
+		return fmt.Errorf("%s", config.CallsignHint)
+	}
+	a.mu.Lock()
+	a.txBlocked = false
+	link := a.link
+	sess := a.sess
+	a.mu.Unlock()
+	if sess != nil {
+		sess.SetTXEnabled(true)
+		sess.SetMyCall(next.MyCallsign)
+		sess.SetKeepalive(time.Duration(next.KeepaliveSeconds) * time.Second)
+	}
+	if link != nil && next.MyCallsign != started.MyCallsign {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := link.SetMyCall(ctx, next.MyCallsign)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -528,6 +589,7 @@ func (a *App) shutdown() {
 	}
 	a.startMu.Lock()
 	a.startMu.Unlock()
+	a.waitForStop()
 
 	if a.status != nil {
 		a.status.ShowMessage("Sending station ID…")
@@ -548,14 +610,41 @@ func (a *App) shutdown() {
 	a.stopIonLink()
 }
 
+func (a *App) waitForStop() {
+	a.mu.Lock()
+	wait := a.stopWait
+	a.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
+}
+
 func (a *App) stopIonLink() {
 	a.mu.Lock()
-	proc := a.proc
-	a.proc = nil
-	a.mu.Unlock()
-	if proc != nil {
-		_ = proc.Stop()
+	if a.stopWait != nil {
+		wait := a.stopWait
+		a.mu.Unlock()
+		<-wait
+		return
 	}
+	proc := a.proc
+	if proc == nil {
+		a.mu.Unlock()
+		return
+	}
+	wait := make(chan struct{})
+	a.stopWait = wait
+	a.mu.Unlock()
+
+	_ = proc.Stop()
+
+	a.mu.Lock()
+	if a.proc == proc {
+		a.proc = nil
+	}
+	a.stopWait = nil
+	close(wait)
+	a.mu.Unlock()
 }
 
 func (a *App) pump(sess *session.Session) {
@@ -635,7 +724,7 @@ func (a *App) handleSessionEvent(ev session.Event) {
 }
 
 func (a *App) sendClicked() {
-	if !a.currentConfig().CallsignReady() {
+	if !a.txAllowed() {
 		return
 	}
 	text := composeText(a.compose.ToPlainText())
@@ -656,7 +745,7 @@ func (a *App) sendClicked() {
 }
 
 func (a *App) attachClicked() {
-	if !a.currentConfig().CallsignReady() {
+	if !a.txAllowed() {
 		return
 	}
 	path := qt.QFileDialog_GetOpenFileName3(a.window.QWidget, "Attach File", a.currentConfig().DownloadsDir)
@@ -721,16 +810,44 @@ func (a *App) openSettings() {
 	a.storeConfig(next)
 	a.refreshGate()
 	a.status.ShowMessage("Settings saved")
-	go a.applyLiveSettings(prev, next)
+	gen := a.bumpSettingsGen()
+	go a.applyLiveSettings(prev, next, gen)
 }
 
-func (a *App) applyLiveSettings(prev, next config.Config) {
+func (a *App) bumpSettingsGen() uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.settingsGen++
+	return a.settingsGen
+}
+
+func (a *App) applyLiveSettings(prev, next config.Config, gen uint64) {
+	a.applyMu.Lock()
+	defer a.applyMu.Unlock()
+
+	a.mu.Lock()
+	if gen != a.settingsGen {
+		a.mu.Unlock()
+		return
+	}
+	prev = a.applied
+	next = a.cfg
+	a.mu.Unlock()
+
 	a.mu.Lock()
 	sess := a.sess
 	link := a.link
 	running := a.link != nil || a.proc != nil || a.starting
 	a.mu.Unlock()
 
+	if next.CallsignReady() {
+		a.mu.Lock()
+		a.txBlocked = false
+		a.mu.Unlock()
+		if sess != nil {
+			sess.SetTXEnabled(true)
+		}
+	}
 	if sess != nil {
 		sess.SetKeepalive(time.Duration(next.KeepaliveSeconds) * time.Second)
 		if next.CallsignReady() {
@@ -740,46 +857,87 @@ func (a *App) applyLiveSettings(prev, next config.Config) {
 
 	switch classifySettings(prev, next, running) {
 	case settingsHaltTX:
-		if sess != nil {
-			sess.SetTXEnabled(false)
-			_ = sess.SetTyping(false)
-		}
-		a.stopRunningTNC()
-		mainthread.Start(func() {
-			a.listenBtn.SetChecked(false)
-			a.disconnectBtn.SetEnabled(false)
-			a.setSessionEnabled(false)
-			a.applyTelemetry(tnc.Telemetry{State: tnc.StateDisc})
-			a.status.ShowMessage(config.CallsignHint)
-			a.appendSystem("Callsign cleared; transmit stopped")
+		a.haltInvalidCallsign()
+		a.uiAsync(func() {
+			if a.listenBtn != nil {
+				a.listenBtn.SetChecked(false)
+			}
+			if a.disconnectBtn != nil {
+				a.disconnectBtn.SetEnabled(false)
+			}
+			if a.window != nil {
+				a.setSessionEnabled(false)
+				a.applyTelemetry(tnc.Telemetry{State: tnc.StateDisc})
+				a.status.ShowMessage(config.CallsignHint)
+				a.appendSystem("Callsign cleared; transmit stopped")
+			}
 		})
 	case settingsRestart:
 		a.stopRunningTNC()
 		if next.CallsignReady() {
 			if err := a.ensureTNC(); err != nil {
-				mainthread.Start(func() { a.showTNCError(err) })
+				a.uiAsync(func() { a.showTNCError(err) })
 				return
 			}
 		}
-		mainthread.Start(func() {
+		a.uiAsync(func() {
 			a.status.ShowMessage("IonLink restarted for the new settings")
 		})
 	case settingsSetCall:
-		if link != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := link.SetMyCall(ctx, next.MyCallsign)
-			cancel()
-			if err != nil {
-				mainthread.Start(func() {
-					a.errorBox("Settings", err.Error())
-					a.status.ShowMessage("Could not update IonLink callsign")
-				})
-				return
-			}
+		if link == nil {
+			// Startup will apply the latest callsign in reconcileAfterStart.
+			break
 		}
-		mainthread.Start(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := link.SetMyCall(ctx, next.MyCallsign)
+		cancel()
+		if err != nil {
+			a.uiAsync(func() {
+				a.errorBox("Settings", err.Error())
+				a.status.ShowMessage("Could not update IonLink callsign")
+			})
+			return
+		}
+		a.mu.Lock()
+		a.txBlocked = false
+		a.mu.Unlock()
+		if sess != nil {
+			sess.SetTXEnabled(true)
+		}
+		a.uiAsync(func() {
 			a.status.ShowMessage("Callsign updated")
 		})
+	}
+	a.mu.Lock()
+	a.applied = next
+	a.mu.Unlock()
+}
+
+func (a *App) uiAsync(fn func()) {
+	if a.window == nil || a.status == nil {
+		return
+	}
+	mainthread.Start(fn)
+}
+
+func (a *App) haltInvalidCallsign() {
+	a.mu.Lock()
+	a.txBlocked = true
+	sess := a.sess
+	link := a.link
+	proc := a.proc
+	a.mu.Unlock()
+	if sess != nil {
+		sess.SetTXEnabled(false)
+		_ = sess.SetTyping(false)
+	}
+	if link != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = link.SetListen(ctx, false)
+		cancel()
+	}
+	if proc != nil {
+		a.stopRunningTNC()
 	}
 }
 
@@ -796,6 +954,7 @@ func (a *App) stopRunningTNC() {
 	}
 	a.startMu.Lock()
 	a.startMu.Unlock()
+	a.waitForStop()
 	a.mu.Lock()
 	if sess == nil {
 		sess = a.sess
@@ -871,7 +1030,7 @@ func (a *App) applyTelemetry(t tnc.Telemetry) {
 }
 
 func (a *App) setSessionEnabled(on bool) {
-	ready := a.currentConfig().CallsignReady()
+	ready := a.txAllowed()
 	a.compose.SetEnabled(on && ready)
 	a.attachBtn.SetEnabled(on && ready)
 	a.sendBtn.SetEnabled(on && ready)

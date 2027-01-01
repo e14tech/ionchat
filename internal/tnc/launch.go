@@ -135,6 +135,27 @@ func PortInUse(host string, port int) bool {
 	return true
 }
 
+// StartCommand starts cmd as a tracked child process.
+func StartCommand(cmd *exec.Cmd) (*Process, error) {
+	if cmd == nil {
+		return nil, fmt.Errorf("tnc: missing command")
+	}
+	applySysProcAttr(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &Process{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		err := cmd.Wait()
+		p.mu.Lock()
+		p.exited = true
+		p.err = err
+		p.mu.Unlock()
+		close(p.done)
+	}()
+	return p, nil
+}
+
 // Process is a launched IonLink child.
 type Process struct {
 	cmd    *exec.Cmd

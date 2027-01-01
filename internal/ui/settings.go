@@ -24,12 +24,54 @@ func formatDriveDB(tenths int) string {
 	return fmt.Sprintf("%.1f dB", float64(tenths)/10)
 }
 
+// RX meter zones match a WSJT-style level display. Tune these thresholds
+// in one place; rxMeterColor maps a 0-100 reading onto the zone color.
+const (
+	rxTooQuietMax = 10
+	rxLowMax      = 25
+	rxGoodMax     = 65
+	rxHotMax      = 80
+	rxClipMax     = 90
+
+	rxColorRed    = "#c62828"
+	rxColorYellow = "#f9a825"
+	rxColorGreen  = "#2e7d32"
+	rxColorOrange = "#ef6c00"
+	rxColorGray   = "#9aa3ad"
+)
+
+func rxMeterColor(pct int) string {
+	switch {
+	case pct <= rxTooQuietMax:
+		return rxColorRed
+	case pct <= rxLowMax:
+		return rxColorYellow
+	case pct <= rxGoodMax:
+		return rxColorGreen
+	case pct <= rxHotMax:
+		return rxColorYellow
+	case pct <= rxClipMax:
+		return rxColorOrange
+	default:
+		return rxColorRed
+	}
+}
+
+func rxMeterStyle(pct int, live bool) string {
+	color := rxColorGray
+	if live {
+		color = rxMeterColor(pct)
+	}
+	return "QProgressBar { border: 1px solid #c9d4e3; border-radius: 4px; text-align: center; background: #eef1f5; }" +
+		"QProgressBar::chunk { background: " + color + "; }"
+}
+
 const levelsExplainer = "Why two drive levels? IonLink sends data two ways. FSK (used for calling, control and slow data) is a steady tone, so its power stays even. OFDM (used for fast data) is many tones at once, and its peaks run much higher than its average. At the same setting, OFDM can push your radio's ALC much harder than FSK, which distorts the signal and causes splatter. So each one gets its own level.\n\nHow to set them: press Tune for each one. IonLink sends a few seconds of that exact signal carrying your callsign. Turn the slider up until you reach the power you want with no ALC movement at all. Ideally the ALC shouldn't move. Any ALC action means the radio is squashing the signal. Each setting is saved for this sound card.\n\nRX gain sets how loud the radio's audio comes in. Aim for the meter in the green, never the red."
 
 const (
 	tipFSKDrive  = "FSK drive level. Turn the slider up until you reach the power you want with no ALC movement at all. Ideally the ALC shouldn't move. Any ALC action means the radio is squashing the signal."
 	tipOFDMDrive = "OFDM drive level. Turn the slider up until you reach the power you want with no ALC movement at all. Ideally the ALC shouldn't move. Any ALC action means the radio is squashing the signal."
-	tipRXGain    = "Receive audio gain. Aim for the meter in the green, never the red."
+	tipRXGain    = "Receive audio gain. Aim for the meter in the green. Yellow or red at either end means the audio is too quiet or too hot."
 	tipTuneFSK   = "Send a few seconds of FSK carrying your callsign. Turn the slider up until you reach the power you want with no ALC movement at all. Ideally the ALC shouldn't move. Any ALC action means the radio is squashing the signal."
 	tipTuneOFDM  = "Send a few seconds of OFDM carrying your callsign. Turn the slider up until you reach the power you want with no ALC movement at all. Ideally the ALC shouldn't move. Any ALC action means the radio is squashing the signal."
 )
@@ -371,6 +413,10 @@ func (s *settingsDialog) buildLevels() *qt.QWidget {
 	s.rxMeter.SetValue(0)
 	s.rxMeter.SetTextVisible(true)
 	s.rxMeter.SetFormat("RX %p%")
+	s.setRXMeter(0, false)
+	s.rxMeter.OnValueChanged(func(value int) {
+		s.rxMeter.SetStyleSheet(rxMeterStyle(value, s.rxMeter.IsEnabled()))
+	})
 	rxLayout.AddWidget(s.rxMeter.QWidget)
 	layout.AddWidget(rxRow)
 
@@ -385,6 +431,15 @@ func (s *settingsDialog) buildLevels() *qt.QWidget {
 
 	layout.AddStretch()
 	return page
+}
+
+func (s *settingsDialog) setRXMeter(pct int, live bool) {
+	if s.rxMeter == nil {
+		return
+	}
+	s.rxMeter.SetEnabled(live)
+	s.rxMeter.SetValue(pct)
+	s.rxMeter.SetStyleSheet(rxMeterStyle(pct, live))
 }
 
 func (s *settingsDialog) addDriveRow(layout *qt.QVBoxLayout, label, tip, tune, tuneTip string) (*qt.QSlider, *qt.QLabel, *qt.QPushButton) {
