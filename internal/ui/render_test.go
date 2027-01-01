@@ -8,7 +8,7 @@ import (
 
 func TestTranscriptHTMLPreservesUnicode(t *testing.T) {
 	text := "73 de KE0CPH 📻⚡😂👨‍👩‍👧‍👦"
-	html := transcriptMessageHTML("12:00:00", "KE0CPH", text)
+	html := transcriptMessageHTML("12:00:00", "KE0CPH", text, "KE0CPH")
 	if !strings.Contains(html, text) {
 		t.Fatalf("emoji lost in transcript HTML: %s", html)
 	}
@@ -16,7 +16,7 @@ func TestTranscriptHTMLPreservesUnicode(t *testing.T) {
 		t.Fatal("transcript HTML is not valid UTF-8")
 	}
 
-	escaped := transcriptMessageHTML("12:00:00", "KE0CPH", `<b>hi</b> 📻`)
+	escaped := transcriptMessageHTML("12:00:00", "KE0CPH", `<b>hi</b> 📻`, "KE0CPH")
 	if strings.Contains(escaped, "<b>hi</b>") {
 		t.Fatal("raw HTML from the peer must be escaped")
 	}

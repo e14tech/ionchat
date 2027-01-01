@@ -47,14 +47,15 @@ type Options struct {
 type Client struct {
 	opts Options
 
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	cmd     net.Conn
-	data    net.Conn
-	closed  bool
-	pending chan cmdResult
-	calling bool
-	myCall  string
+	mu         sync.Mutex
+	writeMu    sync.Mutex
+	cmd        net.Conn
+	data       net.Conn
+	closed     bool
+	pending    chan cmdResult
+	pendingCmd string
+	calling    bool
+	myCall     string
 
 	telem Telemetry
 
@@ -170,7 +171,36 @@ func (c *Client) handshake(ctx context.Context) error {
 	if err := c.commandOK(ctx, bw); err != nil {
 		return err
 	}
-	return c.commandOK(ctx, "LISTEN ON")
+	if err := c.commandOK(ctx, "LISTEN ON"); err != nil {
+		return err
+	}
+	if err := c.commandOK(ctx, "APPSIG ON"); err != nil {
+		return err
+	}
+	c.queryTelemetry(ctx)
+	return nil
+}
+
+func (c *Client) queryTelemetry(ctx context.Context) {
+	for _, q := range []string{"BUFFER", "GEAR", "SNR"} {
+		line, err := c.command(ctx, q)
+		if err != nil {
+			continue
+		}
+		if ev, ok := ParseLine(line); ok {
+			c.mu.Lock()
+			mergeTelemetry(&c.telem, ev.Telemetry)
+			c.mu.Unlock()
+		}
+	}
+}
+
+// SetListen turns inbound CONNECT acceptance on or off.
+func (c *Client) SetListen(ctx context.Context, on bool) error {
+	if on {
+		return c.commandOK(ctx, "LISTEN ON")
+	}
+	return c.commandOK(ctx, "LISTEN OFF")
 }
 
 // MyCall returns the local station callsign.
@@ -178,6 +208,21 @@ func (c *Client) MyCall() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.myCall
+}
+
+// SetMyCall sends MYCALL and stores the new local callsign.
+func (c *Client) SetMyCall(ctx context.Context, call string) error {
+	call = strings.ToUpper(strings.TrimSpace(call))
+	if call == "" {
+		return fmt.Errorf("tnc: MYCALL is required")
+	}
+	if err := c.commandOK(ctx, "MYCALL "+call); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.myCall = call
+	c.mu.Unlock()
+	return nil
 }
 
 // Version queries VERSION.
@@ -271,40 +316,16 @@ func (c *Client) DisconnectRF(ctx context.Context) error {
 	return c.commandOK(ctx, "DISCONNECT")
 }
 
-// Over yields the ISS turn. IonLink v0.5 also passes the token automatically
-// when the TX queue drains; unknown OVER commands are treated as success.
+// Over is a no-op on today's IonLink. OVER is not a host command; the modem
+// yields the turn when the TX queue drains.
 func (c *Client) Over(ctx context.Context) error {
-	err := c.turnCommand(ctx, "OVER")
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	if c.telem.State == StateConnected {
-		c.telem.Role = RoleIRS
-	}
-	c.mu.Unlock()
-	c.emit(Event{Kind: EventTelemetry, Line: "IRS", Telemetry: Telemetry{State: StateConnected, Role: RoleIRS}})
 	return nil
 }
 
-// Break requests the ISS turn from IRS. IonLink v0.5 also BREAKs automatically
-// when IRS has queued data; unknown BREAK commands are treated as success.
+// Break is a no-op on today's IonLink. BREAK is not a host command; queued
+// IRS payload is sent when the modem takes the turn.
 func (c *Client) Break(ctx context.Context) error {
-	return c.turnCommand(ctx, "BREAK")
-}
-
-func (c *Client) turnCommand(ctx context.Context, cmd string) error {
-	resp, err := c.command(ctx, cmd)
-	if err != nil {
-		return err
-	}
-	if resp == "OK" || strings.EqualFold(resp, cmd) {
-		return nil
-	}
-	if strings.HasPrefix(strings.ToUpper(resp), "ERR UNKNOWN") {
-		return nil
-	}
-	return fmt.Errorf("ionlink %s: unexpected reply %q", cmd, resp)
+	return nil
 }
 
 // Write sends payload bytes on the data port.
@@ -369,6 +390,7 @@ func (c *Client) Close() error {
 	data := c.data
 	pending := c.pending
 	c.pending = nil
+	c.pendingCmd = ""
 	c.mu.Unlock()
 
 	if pending != nil {
@@ -414,6 +436,7 @@ func (c *Client) command(ctx context.Context, line string) (string, error) {
 	}
 	ch := make(chan cmdResult, 1)
 	c.pending = ch
+	c.pendingCmd = commandVerb(line)
 	cmd := c.cmd
 	timeout := c.opts.CommandTimeout
 	c.mu.Unlock()
@@ -441,15 +464,12 @@ func (c *Client) command(ctx context.Context, line string) (string, error) {
 				c.clearPending(ch)
 				return "", res.err
 			}
+			c.clearPending(ch)
 			upper := strings.ToUpper(res.line)
-			if upper == "OK" || strings.HasPrefix(upper, "VERSION ") || strings.HasPrefix(upper, "ERR ") || strings.HasPrefix(upper, "GEAR ") || strings.HasPrefix(upper, "SNR ") || strings.HasPrefix(upper, "BUFFER ") || strings.HasPrefix(upper, "STATE ") {
-				c.clearPending(ch)
-				if strings.HasPrefix(upper, "ERR ") && line != "OVER" && line != "BREAK" {
-					return "", fmt.Errorf("ionlink %s: %s", line, res.line)
-				}
-				return res.line, nil
+			if strings.HasPrefix(upper, "ERR ") {
+				return "", fmt.Errorf("ionlink %s: %s", line, res.line)
 			}
-			// Ignore unrelated query-style lines while waiting.
+			return res.line, nil
 		case <-ctx.Done():
 			c.clearPending(ch)
 			return "", ctx.Err()
@@ -463,6 +483,46 @@ func (c *Client) command(ctx context.Context, line string) (string, error) {
 	}
 }
 
+func commandVerb(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.ToUpper(fields[0])
+}
+
+// replyMatchesCommand reports whether line is the reply to the in-flight
+// command. Unsolicited PTT, GEAR, SNR, BUFFER, and other status lines are
+// never treated as a reply unless that query is the command that was sent.
+func replyMatchesCommand(cmd, line string) bool {
+	cmd = commandVerb(cmd)
+	upper := strings.ToUpper(strings.TrimSpace(line))
+	if cmd == "" || upper == "" {
+		return false
+	}
+	if upper == "OK" || strings.HasPrefix(upper, "ERR ") {
+		return true
+	}
+	switch cmd {
+	case "VERSION":
+		return strings.HasPrefix(upper, "VERSION ")
+	case "GEAR":
+		return strings.HasPrefix(upper, "GEAR ")
+	case "SNR":
+		return strings.HasPrefix(upper, "SNR ") || strings.HasPrefix(upper, "SN ")
+	case "BUFFER":
+		return strings.HasPrefix(upper, "BUFFER ")
+	case "PTT":
+		return strings.HasPrefix(upper, "PTT ")
+	case "PTTMODE":
+		return strings.HasPrefix(upper, "PTTMODE")
+	case "STATE":
+		return strings.HasPrefix(upper, "STATE ")
+	default:
+		return false
+	}
+}
+
 func (c *Client) readerDoneLocked() <-chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -473,6 +533,7 @@ func (c *Client) clearPending(ch chan cmdResult) {
 	c.mu.Lock()
 	if c.pending == ch {
 		c.pending = nil
+		c.pendingCmd = ""
 	}
 	c.mu.Unlock()
 }
@@ -505,11 +566,16 @@ func (c *Client) readLoop() {
 }
 
 func (c *Client) handleLine(line string) {
-	upper := strings.ToUpper(line)
-	switch {
-	case upper == "OK" || strings.HasPrefix(upper, "VERSION ") || strings.HasPrefix(upper, "ERR "):
+	c.mu.Lock()
+	pendingCmd := c.pendingCmd
+	pending := c.pending != nil
+	c.mu.Unlock()
+	if pending && replyMatchesCommand(pendingCmd, line) {
 		c.deliverReply(line)
-		return
+		upper := strings.ToUpper(line)
+		if upper == "OK" || strings.HasPrefix(upper, "VERSION ") || strings.HasPrefix(upper, "ERR ") {
+			return
+		}
 	}
 
 	ev, ok := ParseLine(line)
@@ -574,6 +640,7 @@ func (c *Client) failPending(err error) {
 	c.mu.Lock()
 	ch := c.pending
 	c.pending = nil
+	c.pendingCmd = ""
 	c.mu.Unlock()
 	if ch != nil {
 		select {

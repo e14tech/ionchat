@@ -50,4 +50,49 @@ func TestLoadMissingIsDefault(t *testing.T) {
 	if got.ControlPort != DefaultControlPort || got.DataPort != DefaultDataPort {
 		t.Fatalf("ports %d %d", got.ControlPort, got.DataPort)
 	}
+	if !got.LaunchIonLink {
+		t.Fatal("default config should launch IonLink")
+	}
+}
+
+func TestCallsignRequiredGate(t *testing.T) {
+	empty := Default()
+	if empty.CallsignReady() {
+		t.Fatal("empty callsign must not be ready")
+	}
+	bad := Default()
+	bad.MyCallsign = "!!"
+	if bad.CallsignReady() {
+		t.Fatal("invalid callsign must not be ready")
+	}
+	ok := Default()
+	ok.MyCallsign = "ke0cph"
+	if !ok.Normalize().CallsignReady() {
+		t.Fatal("valid callsign should be ready")
+	}
+	nocall := Default()
+	nocall.MyCallsign = "nocall"
+	if nocall.CallsignReady() {
+		t.Fatal("NOCALL must not be ready")
+	}
+}
+
+func TestLaunchFlagsFromSettings(t *testing.T) {
+	cfg := Default()
+	cfg.MyCallsign = "ke0cph"
+	cfg.InDev = "cap-1"
+	cfg.OutDev = "play-1"
+	cfg.Bandwidth = 500
+	cfg.ControlPort = 8300
+	cfg.PTTMode = "serial"
+	cfg.SerialPort = "/dev/ttyUSB0"
+	cfg.PTTLeadMs = 80
+	cfg.PTTTailMs = 50
+	args := cfg.LaunchOptions()
+	if args.Call != "KE0CPH" || args.InDev != "cap-1" || args.OutDev != "play-1" {
+		t.Fatalf("%+v", args)
+	}
+	if args.Bandwidth != 500 || args.Port != 8300 || args.PTTMode != "serial" {
+		t.Fatalf("%+v", args)
+	}
 }

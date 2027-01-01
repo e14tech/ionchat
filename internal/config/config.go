@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
+
+	"github.com/e14tech/ionchat/internal/tnc"
 )
 
 const (
@@ -21,6 +24,13 @@ const (
 	DefaultControlPort     = 8300
 	DefaultDataPort        = 8301
 	DefaultKeepaliveSecond = 30
+	DefaultBandwidth       = 2300
+	DefaultPTTMode         = "vox"
+	DefaultXMLRPCURL       = "http://127.0.0.1:12345"
+	DefaultPTTLeadMs       = 80
+	DefaultPTTTailMs       = 50
+
+	CallsignHint = "Set your callsign in Settings first."
 )
 
 // Config holds operator settings for the chat window and IonLink TNC.
@@ -31,6 +41,17 @@ type Config struct {
 	DataPort         int    `json:"data_port"`
 	KeepaliveSeconds int    `json:"keepalive_seconds"`
 	DownloadsDir     string `json:"downloads_dir"`
+
+	LaunchIonLink bool   `json:"launch_ionlink"`
+	IonLinkPath   string `json:"ionlink_path"`
+	Bandwidth     int    `json:"bandwidth"`
+	InDev         string `json:"in_dev"`
+	OutDev        string `json:"out_dev"`
+	PTTMode       string `json:"ptt_mode"`
+	XMLRPCURL     string `json:"xmlrpc_url"`
+	SerialPort    string `json:"serial_port"`
+	PTTLeadMs     int    `json:"ptt_lead_ms"`
+	PTTTailMs     int    `json:"ptt_tail_ms"`
 }
 
 // Dir returns the ionchat configuration directory.
@@ -72,6 +93,15 @@ func Default() Config {
 		DataPort:         DefaultDataPort,
 		KeepaliveSeconds: DefaultKeepaliveSecond,
 		DownloadsDir:     DefaultDownloadsDir(),
+		LaunchIonLink:    true,
+		IonLinkPath:      tnc.DefaultIonLinkPath(),
+		Bandwidth:        DefaultBandwidth,
+		InDev:            "default",
+		OutDev:           "default",
+		PTTMode:          DefaultPTTMode,
+		XMLRPCURL:        DefaultXMLRPCURL,
+		PTTLeadMs:        DefaultPTTLeadMs,
+		PTTTailMs:        DefaultPTTTailMs,
 	}.Normalize()
 }
 
@@ -94,8 +124,15 @@ func LoadFrom(path string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return Config{}, fmt.Errorf("parse config: %w", err)
+	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse config: %w", err)
+	}
+	if _, ok := raw["launch_ionlink"]; !ok {
+		cfg.LaunchIonLink = true
 	}
 	return cfg.Normalize(), nil
 }
@@ -134,6 +171,12 @@ func (c Config) Normalize() Config {
 	c.MyCallsign = strings.ToUpper(strings.TrimSpace(c.MyCallsign))
 	c.Host = strings.TrimSpace(c.Host)
 	c.DownloadsDir = strings.TrimSpace(c.DownloadsDir)
+	c.IonLinkPath = strings.TrimSpace(c.IonLinkPath)
+	c.InDev = strings.TrimSpace(c.InDev)
+	c.OutDev = strings.TrimSpace(c.OutDev)
+	c.PTTMode = strings.ToLower(strings.TrimSpace(c.PTTMode))
+	c.XMLRPCURL = strings.TrimSpace(c.XMLRPCURL)
+	c.SerialPort = strings.TrimSpace(c.SerialPort)
 	if c.Host == "" {
 		c.Host = DefaultHost
 	}
@@ -151,6 +194,32 @@ func (c Config) Normalize() Config {
 	}
 	if c.DownloadsDir == "" {
 		c.DownloadsDir = DefaultDownloadsDir()
+	}
+	if c.IonLinkPath == "" {
+		c.IonLinkPath = tnc.DefaultIonLinkPath()
+	}
+	if c.Bandwidth != 500 {
+		c.Bandwidth = DefaultBandwidth
+	}
+	if c.InDev == "" {
+		c.InDev = "default"
+	}
+	if c.OutDev == "" {
+		c.OutDev = "default"
+	}
+	switch c.PTTMode {
+	case "none", "vox", "xmlrpc", "serial":
+	default:
+		c.PTTMode = DefaultPTTMode
+	}
+	if c.XMLRPCURL == "" {
+		c.XMLRPCURL = DefaultXMLRPCURL
+	}
+	if c.PTTLeadMs <= 0 {
+		c.PTTLeadMs = DefaultPTTLeadMs
+	}
+	if c.PTTTailMs <= 0 {
+		c.PTTTailMs = DefaultPTTTailMs
 	}
 	return c
 }
@@ -177,6 +246,34 @@ func (c Config) Validate() error {
 		return fmt.Errorf("control and data ports must differ")
 	}
 	return nil
+}
+
+// CallsignReady reports whether a valid station callsign is set.
+// IonChat must never transmit without one. NOCALL is treated as unset.
+func (c Config) CallsignReady() bool {
+	c = c.Normalize()
+	if c.MyCallsign == "" || strings.EqualFold(c.MyCallsign, "NOCALL") {
+		return false
+	}
+	return ValidCallsign(c.MyCallsign)
+}
+
+// LaunchOptions returns the IonLink CLI settings for this config.
+func (c Config) LaunchOptions() tnc.LaunchOptions {
+	c = c.Normalize()
+	return tnc.LaunchOptions{
+		Path:       c.IonLinkPath,
+		Call:       c.MyCallsign,
+		InDev:      c.InDev,
+		OutDev:     c.OutDev,
+		Bandwidth:  c.Bandwidth,
+		Port:       c.ControlPort,
+		PTTMode:    c.PTTMode,
+		XMLRPCURL:  c.XMLRPCURL,
+		SerialPort: c.SerialPort,
+		PTTLead:    time.Duration(c.PTTLeadMs) * time.Millisecond,
+		PTTTail:    time.Duration(c.PTTTailMs) * time.Millisecond,
+	}
 }
 
 // ValidCallsign reports whether s looks like an amateur callsign.

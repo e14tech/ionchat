@@ -86,6 +86,7 @@ type Session struct {
 	mu       sync.Mutex
 	closed   bool
 	started  bool
+	txOff    bool
 	queue    []outbound
 	sending  bool
 	typing   proto.TypingGate
@@ -176,6 +177,9 @@ func (s *Session) Snapshot() tnc.Telemetry {
 // Oversized bodies are split on rune boundaries so emoji and other
 // multi-byte characters are never cut in half.
 func (s *Session) SendText(text string) error {
+	if !s.TXEnabled() {
+		return fmt.Errorf("session: transmit disabled")
+	}
 	text = strings.TrimRight(text, "\r\n")
 	text = proto.SanitizeUTF8(text)
 	if strings.TrimSpace(text) == "" {
@@ -194,6 +198,9 @@ func (s *Session) SendText(text string) error {
 
 // SendFile queues a binary attachment.
 func (s *Session) SendFile(path string) error {
+	if !s.TXEnabled() {
+		return fmt.Errorf("session: transmit disabled")
+	}
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("session: file path is required")
 	}
@@ -201,10 +208,49 @@ func (s *Session) SendFile(path string) error {
 	return s.kick()
 }
 
+// SetTXEnabled allows or blocks all outbound session traffic, including
+// typing indicators, keepalives, queued messages, and file replies.
+func (s *Session) SetTXEnabled(on bool) {
+	s.mu.Lock()
+	s.txOff = !on
+	if !on {
+		s.queue = nil
+	}
+	s.mu.Unlock()
+}
+
+// TXEnabled reports whether the session may transmit.
+func (s *Session) TXEnabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.txOff && !s.closed
+}
+
+// SetMyCall updates the local callsign used on outbound chat lines.
+func (s *Session) SetMyCall(call string) {
+	s.mu.Lock()
+	s.opts.MyCall = strings.ToUpper(strings.TrimSpace(call))
+	s.mu.Unlock()
+}
+
+// SetKeepalive updates the idle heartbeat interval.
+func (s *Session) SetKeepalive(d time.Duration) {
+	if d <= 0 {
+		d = 30 * time.Second
+	}
+	s.mu.Lock()
+	s.opts.Keepalive = d
+	s.mu.Unlock()
+}
+
 // SetTyping updates the local typing indicator and may emit a throttled TYPING ping.
 func (s *Session) SetTyping(on bool) error {
 	now := s.opts.Now()
 	s.mu.Lock()
+	if s.txOff || s.closed {
+		s.mu.Unlock()
+		return nil
+	}
 	role := s.roleLocked()
 	var sendTyping, sendIdle bool
 	if on && role == tnc.RoleISS {
@@ -243,6 +289,9 @@ func (s *Session) enqueue(item outbound) {
 }
 
 func (s *Session) kick() error {
+	if !s.TXEnabled() {
+		return nil
+	}
 	if s.Snapshot().Role == tnc.RoleIRS {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -273,6 +322,9 @@ func (s *Session) flush(ctx context.Context) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if !s.TXEnabled() {
+			return nil
 		}
 		if s.Snapshot().State != tnc.StateConnected && s.Snapshot().Role == tnc.RoleNone {
 			// Memory links report CONNECTED with a role; real TNCs may lag.
@@ -316,9 +368,12 @@ func (s *Session) sendTextNow(text string) error {
 	if err := s.writeFrame(frame); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	from := s.opts.MyCall
+	s.mu.Unlock()
 	s.emit(Event{
 		Kind:      EventText,
-		From:      s.opts.MyCall,
+		From:      from,
 		Text:      text,
 		UnixMilli: now.UnixMilli(),
 	})
@@ -416,6 +471,10 @@ func (s *Session) writeFrame(f proto.Frame) error {
 		return err
 	}
 	s.mu.Lock()
+	if s.txOff || s.closed {
+		s.mu.Unlock()
+		return nil
+	}
 	s.lastTX = s.opts.Now()
 	s.mu.Unlock()
 	_, err = s.link.Write(b)
@@ -661,8 +720,10 @@ func (s *Session) maybeKeepalive() {
 	s.mu.Lock()
 	idle := s.opts.Now().Sub(s.lastTX)
 	busy := s.sending || len(s.queue) > 0
+	keepalive := s.opts.Keepalive
+	txOff := s.txOff
 	s.mu.Unlock()
-	if busy || idle < s.opts.Keepalive {
+	if txOff || busy || idle < keepalive {
 		return
 	}
 	_ = s.writeFrame(proto.EncodeKeepalive())
