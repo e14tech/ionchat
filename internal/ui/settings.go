@@ -77,8 +77,9 @@ const (
 )
 
 type settingsDialog struct {
-	dlg  *qt.QDialog
-	tabs *qt.QTabWidget
+	dlg   *qt.QDialog
+	tabs  *qt.QTabWidget
+	okBtn *qt.QPushButton
 
 	call     *qt.QLineEdit
 	keep     *qt.QSpinBox
@@ -137,9 +138,19 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 
 	buttons := qt.NewQDialogButtonBox4(qt.QDialogButtonBox__Ok | qt.QDialogButtonBox__Cancel)
 	root.AddWidget(buttons.QWidget)
+	s.okBtn = buttons.Button(qt.QDialogButtonBox__Ok)
 	buttons.OnAccepted(s.dlg.Accept)
 	buttons.OnRejected(s.dlg.Reject)
+	s.refreshSaveEnabled()
 	return s
+}
+
+func (s *settingsDialog) refreshSaveEnabled() {
+	if s.okBtn == nil || s.call == nil {
+		return
+	}
+	text := strings.TrimSpace(s.call.Text())
+	s.okBtn.SetEnabled(text == "" || config.ValidCallsign(text))
 }
 
 func (s *settingsDialog) buildStation(cfg config.Config) *qt.QWidget {
@@ -149,7 +160,7 @@ func (s *settingsDialog) buildStation(cfg config.Config) *qt.QWidget {
 
 	s.call = qt.NewQLineEdit2()
 	s.call.SetText(cfg.MyCallsign)
-	s.call.SetMaxLength(10)
+	bindCallsignEdit(s.call, s.refreshSaveEnabled)
 	s.call.SetPlaceholderText("Required before IonChat will transmit")
 	form.AddRow3("Callsign", s.call.QWidget)
 

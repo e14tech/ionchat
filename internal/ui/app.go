@@ -134,7 +134,7 @@ func (a *App) build() {
 	top.AddWidget(qt.NewQLabel3("Call").QWidget)
 	a.remoteCall = qt.NewQLineEdit2()
 	a.remoteCall.SetPlaceholderText("Other station")
-	a.remoteCall.SetMaxLength(10)
+	bindCallsignEdit(a.remoteCall, a.refreshGate)
 	top.AddWidget(a.remoteCall.QWidget)
 	a.connectBtn = qt.NewQPushButton3("Connect")
 	a.disconnectBtn = qt.NewQPushButton3("Disconnect")
@@ -293,9 +293,13 @@ func (a *App) buildMenus() {
 }
 
 func (a *App) refreshGate() {
+	if a.connectBtn == nil || a.remoteCall == nil {
+		return
+	}
 	ready := a.currentConfig().CallsignReady()
+	destOK := config.ValidCallsign(a.remoteCall.Text())
 	a.hintLbl.SetVisible(!ready)
-	a.connectBtn.SetEnabled(ready)
+	a.connectBtn.SetEnabled(ready && destOK)
 	a.listenBtn.SetEnabled(ready)
 	if !ready {
 		a.sendBtn.SetEnabled(false)
@@ -318,7 +322,7 @@ func (a *App) connectClicked() {
 		return
 	}
 	dest := strings.ToUpper(strings.TrimSpace(a.remoteCall.Text()))
-	if dest == "" {
+	if !config.ValidCallsign(dest) {
 		a.errorBox("Connect", "Enter the other station's callsign.")
 		return
 	}
