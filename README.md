@@ -94,7 +94,7 @@ QT_QPA_PLATFORM=offscreen ./ionchat --screenshot-dir ./docs/screenshots
    from `ionlink --list-audio`. Friendly names are shown, `Monitor of ...`
    capture entries are hidden, and the system default is marked. The
    device ID is saved behind the name.
-4. On **Rig control**, choose None/VOX, flrig XML-RPC, or Serial RTS/DTR.
+4. On **Rig control**, choose None/VOX, XML-RPC (flrig), or Serial RTS/DTR.
    Only the fields for that choice are shown.
 5. On **IonLink**, leave **Launch the bundled IonLink** checked to have
    IonChat start IonLink with the saved flags (`--call`, `--in-dev`,

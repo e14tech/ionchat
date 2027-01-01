@@ -20,7 +20,6 @@ func main() {
 	qt.QCoreApplication_SetOrganizationName("e14tech")
 	qt.QCoreApplication_SetApplicationName("ionchat")
 	qt.NewQApplication(os.Args)
-	qt.QApplication_SetFont(qt.NewQFont3([]string{"DejaVu Sans", "Symbola", "Emoji One", "Noto Color Emoji"}))
 
 	app, err := ui.New()
 	if err != nil {

@@ -77,6 +77,27 @@ func TestCallsignRequiredGate(t *testing.T) {
 	}
 }
 
+func TestFlrigPTTModeMigratesToXMLRPC(t *testing.T) {
+	cfg := Default()
+	cfg.PTTMode = "flrig"
+	got := cfg.Normalize()
+	if got.PTTMode != "xmlrpc" {
+		t.Fatalf("flrig should map to xmlrpc, got %q", got.PTTMode)
+	}
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"ptt_mode":"flrig","xmlrpc_url":"http://127.0.0.1:12345"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.PTTMode != "xmlrpc" {
+		t.Fatalf("saved flrig config: %q", loaded.PTTMode)
+	}
+}
+
 func TestLaunchFlagsFromSettings(t *testing.T) {
 	cfg := Default()
 	cfg.MyCallsign = "ke0cph"

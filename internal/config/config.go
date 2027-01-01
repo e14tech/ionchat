@@ -208,6 +208,8 @@ func (c Config) Normalize() Config {
 		c.OutDev = "default"
 	}
 	switch c.PTTMode {
+	case "flrig":
+		c.PTTMode = "xmlrpc"
 	case "none", "vox", "xmlrpc", "serial":
 	default:
 		c.PTTMode = DefaultPTTMode

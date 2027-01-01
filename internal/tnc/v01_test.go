@@ -129,6 +129,15 @@ func TestLaunchArgsFromSettings(t *testing.T) {
 	if strings.Contains(serial, "--xmlrpc-url") {
 		t.Fatalf("serial launch should not pass xmlrpc url: %q", serial)
 	}
+
+	flrig := strings.Join(LaunchArgs(LaunchOptions{
+		Call:      "KE0CPH",
+		PTTMode:   "flrig",
+		XMLRPCURL: "http://127.0.0.1:12345",
+	}), " ")
+	if !strings.Contains(flrig, "--ptt-mode xmlrpc") || !strings.Contains(flrig, "--xmlrpc-url http://127.0.0.1:12345") {
+		t.Fatalf("flrig should launch as xmlrpc: %q", flrig)
+	}
 }
 
 func TestLevelsNotSupported(t *testing.T) {

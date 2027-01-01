@@ -122,7 +122,6 @@ func newSettingsDialog(parent *qt.QWidget, cfg config.Config) *settingsDialog {
 	s.dlg = qt.NewQDialog(parent)
 	s.dlg.SetWindowTitle("Settings")
 	s.dlg.Resize(680, 720)
-	s.dlg.SetStyleSheet(`QWidget { font-family: "DejaVu Sans", "Symbola", "Emoji One", "Noto Color Emoji"; }`)
 
 	root := qt.NewQVBoxLayout(s.dlg.QWidget)
 	s.dlg.SetLayout(root.QLayout)
@@ -267,7 +266,7 @@ func (s *settingsDialog) buildRig(cfg config.Config) *qt.QWidget {
 
 	s.rigChoice = qt.NewQComboBox2()
 	s.rigChoice.AddItem("None/VOX")
-	s.rigChoice.AddItem("flrig XML-RPC")
+	s.rigChoice.AddItem("XML-RPC (flrig)")
 	s.rigChoice.AddItem("Serial RTS/DTR")
 	layout.AddWidget(s.rigChoice.QWidget)
 
@@ -289,7 +288,7 @@ func (s *settingsDialog) buildRig(cfg config.Config) *qt.QWidget {
 	xmlPage.SetLayout(xmlForm.QLayout)
 	s.xmlrpcURL = qt.NewQLineEdit2()
 	s.xmlrpcURL.SetText(cfg.XMLRPCURL)
-	xmlForm.AddRow3("flrig URL", s.xmlrpcURL.QWidget)
+	xmlForm.AddRow3("XML-RPC URL", s.xmlrpcURL.QWidget)
 	s.rigStack.AddWidget(xmlPage)
 
 	serPage := qt.NewQWidget2()

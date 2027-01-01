@@ -22,7 +22,7 @@ import (
 )
 
 const windowStyle = `
-QMainWindow, QDialog, QWidget { background: #f3f6fa; color: #1d2430; font-size: 13px; font-family: "DejaVu Sans", "Symbola", "Emoji One", "Noto Color Emoji"; }
+QMainWindow, QDialog, QWidget { background: #f3f6fa; color: #1d2430; font-size: 13px; }
 QTextBrowser { background: #ffffff; border: 1px solid #c9d4e3; border-radius: 6px; padding: 8px; }
 QPlainTextEdit { background: #ffffff; border: 1px solid #c9d4e3; border-radius: 6px; padding: 6px; }
 QLineEdit, QComboBox, QSpinBox { background: #ffffff; border: 1px solid #c9d4e3; border-radius: 4px; padding: 3px 6px; }
@@ -200,7 +200,7 @@ func (a *App) build() {
 	a.attachBtn.SetToolTip("Attach a file")
 	a.compose = qt.NewQPlainTextEdit2()
 	a.compose.SetPlaceholderText("Type a message. Enter sends, Shift+Enter adds a line.")
-	a.compose.SetFixedHeight(72)
+	a.compose.SetMinimumHeight(88)
 	a.compose.SetTabChangesFocus(true)
 	a.sendBtn = qt.NewQPushButton3("Send")
 	bottom.AddWidget(a.emojiBtn.QWidget)
