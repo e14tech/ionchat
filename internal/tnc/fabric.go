@@ -60,8 +60,8 @@ func (m *MemLink) MyCall() string { return m.st.call }
 
 func (m *MemLink) SetMyCall(ctx context.Context, call string) error {
 	call = strings.ToUpper(strings.TrimSpace(call))
-	if call == "" {
-		return fmt.Errorf("tnc: MYCALL is required")
+	if !ValidCallsign(call) {
+		return fmt.Errorf("tnc: invalid MYCALL %q", call)
 	}
 	m.st.fab.mu.Lock()
 	m.st.call = call

@@ -160,6 +160,9 @@ func (c *Client) handshake(ctx context.Context) error {
 		return err
 	}
 	if c.myCall != "" {
+		if !ValidCallsign(c.myCall) {
+			return fmt.Errorf("tnc: invalid MYCALL %q", c.myCall)
+		}
 		if err := c.commandOK(ctx, "MYCALL "+c.myCall); err != nil {
 			return err
 		}
@@ -213,8 +216,8 @@ func (c *Client) MyCall() string {
 // SetMyCall sends MYCALL and stores the new local callsign.
 func (c *Client) SetMyCall(ctx context.Context, call string) error {
 	call = strings.ToUpper(strings.TrimSpace(call))
-	if call == "" {
-		return fmt.Errorf("tnc: MYCALL is required")
+	if !ValidCallsign(call) {
+		return fmt.Errorf("tnc: invalid MYCALL %q", call)
 	}
 	if err := c.commandOK(ctx, "MYCALL "+call); err != nil {
 		return err
@@ -242,11 +245,11 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 func (c *Client) ConnectRF(ctx context.Context, dest string) error {
 	dest = strings.ToUpper(strings.TrimSpace(dest))
 	my := c.MyCall()
-	if my == "" {
+	if !ValidCallsign(my) {
 		return fmt.Errorf("tnc: MYCALL is required")
 	}
-	if dest == "" {
-		return fmt.Errorf("tnc: destination callsign is required")
+	if !ValidCallsign(dest) {
+		return fmt.Errorf("tnc: invalid destination callsign %q", dest)
 	}
 
 	select {

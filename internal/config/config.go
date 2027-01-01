@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/e14tech/ionchat/internal/tnc"
 )
@@ -169,6 +168,9 @@ func (c Config) SaveTo(path string) error {
 // Normalize trims fields, uppercases the callsign, and fills defaults.
 func (c Config) Normalize() Config {
 	c.MyCallsign = strings.ToUpper(strings.TrimSpace(c.MyCallsign))
+	if c.MyCallsign != "" && !ValidCallsign(c.MyCallsign) {
+		c.MyCallsign = ""
+	}
 	c.Host = strings.TrimSpace(c.Host)
 	c.DownloadsDir = strings.TrimSpace(c.DownloadsDir)
 	c.IonLinkPath = strings.TrimSpace(c.IonLinkPath)
@@ -250,13 +252,20 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// ValidCallsign reports whether s is a complete station callsign.
+func ValidCallsign(s string) bool { return tnc.ValidCallsign(s) }
+
+// CallsignInputOK reports whether s is a legal in-progress callsign field.
+func CallsignInputOK(s string) bool { return tnc.CallsignInputOK(s) }
+
+// SanitizeCallsignInput uppercases s and drops characters that cannot appear
+// in a callsign field.
+func SanitizeCallsignInput(s string) string { return tnc.SanitizeCallsignInput(s) }
+
 // CallsignReady reports whether a valid station callsign is set.
 // IonChat must never transmit without one. NOCALL is treated as unset.
 func (c Config) CallsignReady() bool {
 	c = c.Normalize()
-	if c.MyCallsign == "" || strings.EqualFold(c.MyCallsign, "NOCALL") {
-		return false
-	}
 	return ValidCallsign(c.MyCallsign)
 }
 
@@ -276,21 +285,4 @@ func (c Config) LaunchOptions() tnc.LaunchOptions {
 		PTTLead:    time.Duration(c.PTTLeadMs) * time.Millisecond,
 		PTTTail:    time.Duration(c.PTTTailMs) * time.Millisecond,
 	}
-}
-
-// ValidCallsign reports whether s looks like an amateur callsign.
-func ValidCallsign(s string) bool {
-	s = strings.ToUpper(strings.TrimSpace(s))
-	if len(s) < 3 || len(s) > 10 {
-		return false
-	}
-	for _, r := range s {
-		if r == '-' {
-			continue
-		}
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			return false
-		}
-	}
-	return true
 }
