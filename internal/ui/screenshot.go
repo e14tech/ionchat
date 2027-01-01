@@ -32,6 +32,7 @@ func (a *App) PrepareScreenshot() {
 	a.appendHTML(transcriptMessageHTML("16:02:11", "KE0CPH", "Hello from the shack 📻⚡", "KE0CPH"))
 	a.appendHTML(transcriptMessageHTML("16:02:18", "W1AW", "Copy that 😂 73 de W1AW", "KE0CPH"))
 	a.typingLbl.SetText("W1AW is typing...")
+	a.compose.SetPlainText("See you on 20m 📻 73")
 	a.status.ShowMessage("Connected to W1AW")
 }
 

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,6 +11,18 @@ import (
 	"github.com/e14tech/ionchat/internal/config"
 	"github.com/e14tech/ionchat/internal/tnc"
 )
+
+// Drive sliders are tenths of a dB. IonLink has no drive command yet, so
+// the range follows the usual digital-mode TX scale of -30.0 dB to 0.0 dB.
+const (
+	driveMinTenths     = -300
+	driveMaxTenths     = 0
+	driveDefaultTenths = -60
+)
+
+func formatDriveDB(tenths int) string {
+	return fmt.Sprintf("%.1f dB", float64(tenths)/10)
+}
 
 const levelsExplainer = "Why two drive levels? IonLink sends data two ways. FSK (used for calling, control and slow data) is a steady tone, so its power stays even. OFDM (used for fast data) is many tones at once, and its peaks run much higher than its average. At the same setting, OFDM can push your radio's ALC much harder than FSK, which distorts the signal and causes splatter. So each one gets its own level.\n\nHow to set them: press Tune for each one. IonLink sends a few seconds of that exact signal carrying your callsign. Turn the slider up until you reach the power you want with no ALC movement at all. Ideally the ALC shouldn't move. Any ALC action means the radio is squashing the signal. Each setting is saved for this sound card.\n\nRX gain sets how loud the radio's audio comes in. Aim for the meter in the green, never the red."
 
@@ -51,8 +64,8 @@ type settingsDialog struct {
 	fskDrive  *qt.QSlider
 	ofdmDrive *qt.QSlider
 	rxGain    *qt.QSlider
-	fskMeter  *qt.QProgressBar
-	ofdmMeter *qt.QProgressBar
+	fskLevel  *qt.QLabel
+	ofdmLevel *qt.QLabel
 	rxMeter   *qt.QProgressBar
 	tuneFSK   *qt.QPushButton
 	tuneOFDM  *qt.QPushButton
@@ -341,8 +354,8 @@ func (s *settingsDialog) buildLevels() *qt.QWidget {
 	note.SetStyleSheet("color:#8a5a00; font-weight:bold;")
 	layout.AddWidget(note.QWidget)
 
-	s.fskDrive, s.fskMeter, s.tuneFSK = s.addDriveRow(layout, "FSK drive", tipFSKDrive, "Tune FSK", tipTuneFSK)
-	s.ofdmDrive, s.ofdmMeter, s.tuneOFDM = s.addDriveRow(layout, "OFDM drive", tipOFDMDrive, "Tune OFDM", tipTuneOFDM)
+	s.fskDrive, s.fskLevel, s.tuneFSK = s.addDriveRow(layout, "FSK drive", tipFSKDrive, "Tune FSK", tipTuneFSK)
+	s.ofdmDrive, s.ofdmLevel, s.tuneOFDM = s.addDriveRow(layout, "OFDM drive", tipOFDMDrive, "Tune OFDM", tipTuneOFDM)
 
 	rxRow := qt.NewQWidget2()
 	rxLayout := qt.NewQHBoxLayout(rxRow)
@@ -364,8 +377,8 @@ func (s *settingsDialog) buildLevels() *qt.QWidget {
 	s.fskDrive.SetEnabled(false)
 	s.ofdmDrive.SetEnabled(false)
 	s.rxGain.SetEnabled(false)
-	s.fskMeter.SetEnabled(false)
-	s.ofdmMeter.SetEnabled(false)
+	s.fskLevel.SetEnabled(false)
+	s.ofdmLevel.SetEnabled(false)
 	s.rxMeter.SetEnabled(false)
 	s.tuneFSK.SetEnabled(false)
 	s.tuneOFDM.SetEnabled(false)
@@ -374,26 +387,31 @@ func (s *settingsDialog) buildLevels() *qt.QWidget {
 	return page
 }
 
-func (s *settingsDialog) addDriveRow(layout *qt.QVBoxLayout, label, tip, tune, tuneTip string) (*qt.QSlider, *qt.QProgressBar, *qt.QPushButton) {
+func (s *settingsDialog) addDriveRow(layout *qt.QVBoxLayout, label, tip, tune, tuneTip string) (*qt.QSlider, *qt.QLabel, *qt.QPushButton) {
 	row := qt.NewQWidget2()
 	rowLayout := qt.NewQHBoxLayout(row)
 	row.SetLayout(rowLayout.QLayout)
 	rowLayout.AddWidget(qt.NewQLabel3(label).QWidget)
 	slider := qt.NewQSlider3(qt.Horizontal)
-	slider.SetRange(0, 100)
-	slider.SetValue(40)
+	slider.SetRange(driveMinTenths, driveMaxTenths)
+	slider.SetSingleStep(1)
+	slider.SetPageStep(10)
+	slider.SetValue(driveDefaultTenths)
 	slider.SetToolTip(tip)
 	rowLayout.AddWidget(slider.QWidget)
-	meter := qt.NewQProgressBar2()
-	meter.SetRange(0, 100)
-	meter.SetValue(0)
-	meter.SetTextVisible(true)
-	rowLayout.AddWidget(meter.QWidget)
+	level := qt.NewQLabel3(formatDriveDB(slider.Value()))
+	level.SetAlignment(qt.AlignRight | qt.AlignVCenter)
+	level.SetMinimumWidth(64)
+	level.SetToolTip(tip)
+	slider.OnValueChanged(func(value int) {
+		level.SetText(formatDriveDB(value))
+	})
+	rowLayout.AddWidget(level.QWidget)
 	btn := qt.NewQPushButton3(tune)
 	btn.SetToolTip(tuneTip)
 	rowLayout.AddWidget(btn.QWidget)
 	layout.AddWidget(row)
-	return slider, meter, btn
+	return slider, level, btn
 }
 
 func (s *settingsDialog) exec() bool {
