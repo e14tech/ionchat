@@ -80,6 +80,8 @@ func (o LaunchOptions) normalized() LaunchOptions {
 	}
 	o.PTTMode = strings.ToLower(strings.TrimSpace(o.PTTMode))
 	switch o.PTTMode {
+	case "flrig":
+		o.PTTMode = "xmlrpc"
 	case "none", "vox", "xmlrpc", "serial":
 	default:
 		o.PTTMode = "vox"
